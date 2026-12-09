@@ -237,6 +237,9 @@ class StaticInst : public RefCounted, public StaticInstFlags
     /// Pointer to a statically allocated "null" instruction object.
     static StaticInstPtr nullStaticInstPtr;
 
+    virtual bool isCrypDomLoad() const { return false; }
+    virtual bool isCrypDomStore() const { return false; }
+
     virtual uint64_t getEMI() const { return 0; }
 
   protected:

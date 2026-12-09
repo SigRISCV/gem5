@@ -448,6 +448,7 @@ def template CSRExecute {{
 }};
 
 def format ROp(code, *opt_flags) {{
+    code = cdAutoClearSr(code, name)
     iop = InstObjParams(name, Name, 'RegOp', code, opt_flags)
     header_output = BasicDeclare.subst(iop)
     decoder_output = BasicConstructor.subst(iop)
@@ -457,6 +458,7 @@ def format ROp(code, *opt_flags) {{
 
 def format IOp(code, imm_type='int64_t', imm_code='imm = sext<12>(IMM12);',
               *opt_flags) {{
+    code = cdAutoClearSr(code, name)
     regs = ['destRegIdx(0)','srcRegIdx(0)']
     iop = InstObjParams(name, Name, 'ImmOp<%s>' % imm_type,
         {'imm_code': imm_code, 'code': code,
@@ -497,6 +499,7 @@ def format BOp(code, *opt_flags) {{
 }};
 
 def format Jump(code, *opt_flags) {{
+    code = cdAutoClearSr(code, name)
     regs = ['srcRegIdx(0)']
     iop = InstObjParams(name, Name, 'ImmOp<int64_t>',
         {'code': code, 'imm_code': 'imm = sext<12>(IMM12);',
@@ -508,6 +511,7 @@ def format Jump(code, *opt_flags) {{
 }};
 
 def format UOp(code, *opt_flags) {{
+    code = cdAutoClearSr(code, name)
     regs = ['destRegIdx(0)']
     iop = InstObjParams(name, Name, 'ImmOp<int64_t>',
         {'code': code, 'imm_code': 'imm = IMM20;',
@@ -519,6 +523,7 @@ def format UOp(code, *opt_flags) {{
 }};
 
 def format JOp(code, *opt_flags) {{
+    code = cdAutoClearSr(code, name)
     imm_code = """
                 imm = UJIMMBITS10TO1 << 1   |
                       UJIMMBIT11 << 11      |
@@ -546,6 +551,7 @@ def format SystemOp(code, *opt_flags) {{
 }};
 
 def format CSROp(code, read_cond, write_cond, *opt_flags) {{
+    code = cdAutoClearSr(code, name)
     iop = InstObjParams(name, Name, 'CSROp',
         {'code': code, 'read_cond': read_cond,
          'write_cond': write_cond}, opt_flags)

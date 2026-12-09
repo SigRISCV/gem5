@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "arch/generic/isa.hh"
+#include "arch/riscv/crypdom.hh"
 #include "arch/riscv/pcstate.hh"
 #include "arch/riscv/regs/misc.hh"
 #include "arch/riscv/types.hh"
@@ -125,6 +126,15 @@ class ISA : public BaseISA
      */
     bool _enableSmrnmi;
 
+    // CrypDom configuration & active-mode tracking
+    bool _enableCrypDom;
+    unsigned _crypdomRounds;
+    Cycles _crypdomEncLatency;
+    Cycles _crypdomDecLatency;
+    bool _crypdomBypassCipher;
+    bool _crypdomTraceFaults;
+    bool _cdActive = false;
+
   public:
     using Params = RiscvISAParams;
 
@@ -209,6 +219,37 @@ class ISA : public BaseISA
     bool enableZcd() { return _enableZcd; }
 
     bool enableSmrnmi() { return _enableSmrnmi; }
+
+    bool enableCrypDom() const { return _enableCrypDom; }
+    unsigned crypdomRounds() const { return _crypdomRounds; }
+    Cycles crypdomEncLatency() const override
+    {
+        return _enableCrypDom ? _crypdomEncLatency : Cycles(0);
+    }
+    Cycles crypdomDecLatency() const override
+    {
+        return _enableCrypDom ? _crypdomDecLatency : Cycles(0);
+    }
+    bool crypdomBypassCipher() const { return _crypdomBypassCipher; }
+    bool crypdomTraceFaults() const { return _crypdomTraceFaults; }
+    bool isCrypDomActive() const { return _cdActive; }
+
+    void syncCrypDomActiveState();
+    uint64_t crypdomXoshiroNext();
+    uint32_t crypdomSampleOid();
+    uint64_t crypdomEnc(uint64_t plain, uint8_t form_r, uint32_t oid,
+                        uint8_t fid, uint64_t ea, uint64_t kh,
+                        uint64_t kl) const;
+    uint64_t crypdomDec(uint64_t cipher, uint8_t form_r, uint32_t oid,
+                        uint8_t fid, uint64_t ea, uint64_t kh,
+                        uint64_t kl) const;
+    bool crypdomIsExitTarget(Addr target_pc) const
+    {
+        return _enableCrypDom &&
+               miscRegFile[MISCREG_PRV] == PRV_U &&
+               (miscRegFile[MISCREG_CDCSR] & CRYPDOM_CDCSR_EN) == 0 &&
+               target_pc == miscRegFile[MISCREG_CD_EXIT_PC];
+    }
 
     virtual Addr getFaultHandlerAddr(
         RegIndex idx, uint64_t cause, bool intr) const;

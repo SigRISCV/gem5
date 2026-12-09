@@ -555,7 +555,9 @@ class LSQ
         {
             assert(_numOutstandingPackets > 0);
             _numOutstandingPackets--;
-            if (_numOutstandingPackets == 0 && isReleased())
+            if (_numOutstandingPackets == 0 && isReleased() &&
+                (!flags.isSet(Flag::WritebackScheduled) ||
+                 flags.isSet(Flag::WritebackDone)))
                 delete this;
         }
 

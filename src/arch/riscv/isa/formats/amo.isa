@@ -442,6 +442,7 @@ def format LoadReserved(memacc_code, postacc_code={{ }},
 
     mem_flags = makeList(mem_flags)
     inst_flags = makeList(inst_flags)
+    memacc_code = cdAutoClearSr(memacc_code, name)
     iop = InstObjParams(name, Name, 'LoadReservedMicro',
         {'ea_code': ea_code, 'memacc_code': memacc_code,
         'postacc_code': postacc_code}, inst_flags)
@@ -473,6 +474,7 @@ def format StoreCond(memacc_code, postacc_code={{ }},
 
     mem_flags = makeList(mem_flags)
     inst_flags = makeList(inst_flags)
+    postacc_code = cdAutoClearSr(postacc_code, name)
     iop = InstObjParams(name, Name, 'StoreCondMicro',
         {'ea_code': ea_code, 'memacc_code': memacc_code,
         'postacc_code': postacc_code}, inst_flags)
@@ -504,6 +506,7 @@ def format AtomicMemOp(memacc_code, amoop_code, postacc_code={{ }},
 
     rmw_mem_flags = makeList(mem_flags)
     rmw_inst_flags = makeList(inst_flags)
+    memacc_code = cdAutoClearSr(memacc_code, name)
     rmw_iop = InstObjParams(name, Name, 'AtomicMemOpMicro',
                             {'ea_code': ea_code,
                              'memacc_code': memacc_code,

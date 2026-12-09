@@ -285,6 +285,37 @@ class SyscallFault : public RiscvFault
     void invokeSE(ThreadContext *tc, const StaticInstPtr &inst) override;
 };
 
+class CrypDomFault : public RiscvFault
+{
+  protected:
+    const RegVal _tval;
+
+  public:
+    CrypDomFault(RegVal tval = 0)
+        : RiscvFault("CrypDomFault", FaultType::OTHERS, CRYPDOM_FAULT),
+          _tval(tval)
+    {}
+
+    RegVal trap_value() const override { return _tval; }
+};
+
+class CrypDomSwitchReturnFault : public ReExec
+{
+  protected:
+    const Addr _targetPc;
+    const RegIndex _rdIdx;
+    const RegVal _linkPc;
+
+  public:
+    CrypDomSwitchReturnFault(Addr target_pc, RegIndex rd_idx, RegVal link_pc)
+        : _targetPc(target_pc), _rdIdx(rd_idx), _linkPc(link_pc)
+    {}
+
+    FaultName name() const override { return "CrypDomSwitchReturn"; }
+    void invoke(ThreadContext *tc, const StaticInstPtr &inst =
+        nullStaticInstPtr) override;
+};
+
 /**
  * Returns true if the fault passed as a first argument was triggered
  * by a memory access, false otherwise.

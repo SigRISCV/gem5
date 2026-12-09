@@ -56,6 +56,7 @@ def template FloatExecute {{
 }};
 
 def format FPROp(code, *opt_flags) {{
+    code = cdAutoClearSr(code, name)
     iop = InstObjParams(name, Name, 'RegOp', code, opt_flags)
     header_output = BasicDeclare.subst(iop)
     decoder_output = BasicConstructor.subst(iop)

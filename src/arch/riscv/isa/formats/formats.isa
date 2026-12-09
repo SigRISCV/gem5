@@ -46,6 +46,9 @@
 // Include formats for nonstandard extensions
 ##include "compressed.isa"
 
+// CrypDom extension formats
+##include "crypdom.isa"
+
 // Pseudo operations
 ##include "m5ops.isa"
 

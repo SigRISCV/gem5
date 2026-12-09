@@ -458,6 +458,11 @@ class LSQUnit
   private:
     /** The LSQUnit thread id. */
     ThreadID lsqID;
+
+    /** Next issue cycle for pipelined CrypDom QARMAv2-64 decryption unit. */
+    Cycles crypdomDecryptNextIssueCycle = Cycles(0);
+
+    Cycles crypdomDecryptDelay(const DynInstPtr &inst);
   public:
     /** The store queue. */
     StoreQueue storeQueue;

@@ -88,6 +88,7 @@ def LoadStoreBase(name, Name, offset_code, ea_code, memacc_code, mem_flags,
     # Make sure flags are in lists (convert to lists if not).
     mem_flags = makeList(mem_flags)
     inst_flags = makeList(inst_flags)
+    memacc_code = cdAutoClearSr(memacc_code, name)
 
     iop = InstObjParams(name, Name, base_class,
         {'offset_code': offset_code, 'ea_code': ea_code,

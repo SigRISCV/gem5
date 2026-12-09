@@ -375,9 +375,11 @@ Plic::readClaim(Register32& reg, const int context_id)
             return 0;
         }
     } else {
-        warn("PLIC claim repeated (not completed) - context: %d, last: %d",
-            context_id, lastID[context_id]);
-        return lastID[context_id];
+        DPRINTF(Plic,
+                "Claim polled before completion - context: %d, inflight: %d\n",
+                context_id, lastID[context_id]);
+        reg.update(0);
+        return 0;
     }
 }
 

@@ -84,6 +84,10 @@ enum : RegIndex
 inline constexpr RegClass intRegClass(IntRegClass, IntRegClassName,
         int_reg::NumRegs, debug::IntRegs);
 
+// CrypDom 26-bit renamed ShadowRegs: sr0..sr31 + sr_ureg0 (33 CCRegs)
+inline constexpr RegClass ccRegClass(CCRegClass, CCRegClassName,
+        int_reg::NumRegs, debug::IntRegs);
+
 namespace int_reg
 {
 

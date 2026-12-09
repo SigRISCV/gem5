@@ -284,6 +284,50 @@ const std::array<const char *, NUM_MISCREGS> MiscRegNames = {{
 
     [MISCREG_JVT] = "JVT",
 
+    [MISCREG_MKEYL]       = "MKEYL",
+    [MISCREG_MKEYH]       = "MKEYH",
+    [MISCREG_CD_GPR_SR0]  = "CD_GPR_SR0",
+    [MISCREG_CD_GPR_SR1]  = "CD_GPR_SR1",
+    [MISCREG_CD_GPR_SR2]  = "CD_GPR_SR2",
+    [MISCREG_CD_GPR_SR3]  = "CD_GPR_SR3",
+    [MISCREG_CD_GPR_SR4]  = "CD_GPR_SR4",
+    [MISCREG_CD_GPR_SR5]  = "CD_GPR_SR5",
+    [MISCREG_CD_GPR_SR6]  = "CD_GPR_SR6",
+    [MISCREG_CD_GPR_SR7]  = "CD_GPR_SR7",
+    [MISCREG_CD_GPR_SR8]  = "CD_GPR_SR8",
+    [MISCREG_CD_GPR_SR9]  = "CD_GPR_SR9",
+    [MISCREG_CD_GPR_SR10] = "CD_GPR_SR10",
+    [MISCREG_CD_GPR_SR11] = "CD_GPR_SR11",
+    [MISCREG_CD_GPR_SR12] = "CD_GPR_SR12",
+    [MISCREG_CD_GPR_SR13] = "CD_GPR_SR13",
+    [MISCREG_CD_GPR_SR14] = "CD_GPR_SR14",
+    [MISCREG_CD_GPR_SR15] = "CD_GPR_SR15",
+    [MISCREG_CD_GPR_SR16] = "CD_GPR_SR16",
+    [MISCREG_CD_GPR_SR17] = "CD_GPR_SR17",
+    [MISCREG_CD_GPR_SR18] = "CD_GPR_SR18",
+    [MISCREG_CD_GPR_SR19] = "CD_GPR_SR19",
+    [MISCREG_CD_GPR_SR20] = "CD_GPR_SR20",
+    [MISCREG_CD_GPR_SR21] = "CD_GPR_SR21",
+    [MISCREG_CD_GPR_SR22] = "CD_GPR_SR22",
+    [MISCREG_CD_GPR_SR23] = "CD_GPR_SR23",
+    [MISCREG_CD_GPR_SR24] = "CD_GPR_SR24",
+    [MISCREG_CD_GPR_SR25] = "CD_GPR_SR25",
+    [MISCREG_CD_GPR_SR26] = "CD_GPR_SR26",
+    [MISCREG_CD_GPR_SR27] = "CD_GPR_SR27",
+    [MISCREG_CD_GPR_SR28] = "CD_GPR_SR28",
+    [MISCREG_CD_GPR_SR29] = "CD_GPR_SR29",
+    [MISCREG_CD_GPR_SR30] = "CD_GPR_SR30",
+    [MISCREG_CD_GPR_SR31] = "CD_GPR_SR31",
+    [MISCREG_SKEYL]       = "SKEYL",
+    [MISCREG_SKEYH]       = "SKEYH",
+    [MISCREG_CD_PC_SR]    = "CD_PC_SR",
+    [MISCREG_CDCSR]       = "CDCSR",
+    [MISCREG_CD_EXIT_PC]  = "CD_EXIT_PC",
+    [MISCREG_CD_PRNG0]    = "CD_PRNG0",
+    [MISCREG_CD_PRNG1]    = "CD_PRNG1",
+    [MISCREG_CD_PRNG2]    = "CD_PRNG2",
+    [MISCREG_CD_PRNG3]    = "CD_PRNG3",
+
     [MISCREG_FFLAGS_EXE]    = "FFLAGS_EXE",
 }};
 
@@ -295,7 +339,6 @@ RegClass vecElemClass(VecElemClass, VecElemClassName, 0, debug::IntRegs);
 RegClass vecPredRegClass(VecPredRegClass, VecPredRegClassName, 0,
         debug::IntRegs);
 RegClass matRegClass(MatRegClass, MatRegClassName, 0, debug::MatRegs);
-RegClass ccRegClass(CCRegClass, CCRegClassName, 0, debug::IntRegs);
 
 } // anonymous namespace
 
@@ -303,7 +346,15 @@ ISA::ISA(const Params &p) : BaseISA(p, "riscv"),
     _rvType(p.riscv_type), enableRvv(p.enable_rvv), vlen(p.vlen), elen(p.elen),
     _privilegeModeSet(p.privilege_mode_set),
     _wfiResumeOnPending(p.wfi_resume_on_pending), _enableZcd(p.enable_Zcd),
-    _enableSmrnmi(p.enable_Smrnmi)
+    _enableSmrnmi(p.enable_Smrnmi),
+    _enableCrypDom(p.enable_crypdom),
+    _crypdomRounds((p.crypdom_rounds == 3 || p.crypdom_rounds == 6 ||
+                    p.crypdom_rounds == 9) ? p.crypdom_rounds : 9),
+    _crypdomEncLatency(p.crypdom_enc_latency),
+    _crypdomDecLatency(p.crypdom_dec_latency),
+    _crypdomBypassCipher(p.crypdom_bypass_cipher),
+    _crypdomTraceFaults(p.crypdom_trace_faults),
+    _cdActive(false)
 {
     _regClasses.push_back(&intRegClass);
     _regClasses.push_back(&floatRegClass);
@@ -348,9 +399,16 @@ ISA::copyRegsFrom(ThreadContext *src)
         tc->setReg(id, &vc);
     }
 
+    // Copying CCRegs (CrypDom renamed ShadowRegs)
+    for (auto &id: ccRegClass)
+        tc->setReg(id, src->getReg(id));
+
     // Copying Misc Regs
     for (int i = 0; i < NUM_PHYS_MISCREGS; i++)
         tc->setMiscRegNoEffect(i, src->readMiscRegNoEffect(i));
+
+    if (auto *src_isa = dynamic_cast<ISA *>(src->getIsaPtr()))
+        _cdActive = src_isa->isCrypDomActive();
 
     // Lastly copy PC/NPC
     tc->pcState(src->pcState());
@@ -359,6 +417,7 @@ ISA::copyRegsFrom(ThreadContext *src)
 void ISA::clear()
 {
     std::fill(miscRegFile.begin(), miscRegFile.end(), 0);
+    _cdActive = false;
 
     miscRegFile[MISCREG_PRV] = PRV_M;
     miscRegFile[MISCREG_VENDORID] = 0;
@@ -674,6 +733,18 @@ ISA::readMiscReg(RegIndex idx)
             return readMiscRegNoEffect(MISCREG_FFLAGS) & FFLAGS_MASK;
         }
 
+      case MISCREG_CDCSR:
+        {
+            return (static_cast<RegVal>(_crypdomRounds) << 4) |
+                   (readMiscRegNoEffect(MISCREG_CDCSR) & CRYPDOM_CDCSR_EN);
+        }
+
+      case MISCREG_CD_GPR_SR0:
+        return 0;
+
+      case MISCREG_CD_PC_SR:
+        return readMiscRegNoEffect(MISCREG_CD_PC_SR) & CRYPDOM_SR_MASK;
+
       default:
         // Try reading HPM counters
         // As a placeholder, all HPM counters are just cycle counters
@@ -947,7 +1018,21 @@ ISA::setMiscReg(RegIndex idx, RegVal val)
           case MISCREG_PRV:
             {
                 setMiscRegNoEffect(idx, val);
+                syncCrypDomActiveState();
             }
+            break;
+          case MISCREG_CDCSR:
+            {
+                setMiscRegNoEffect(idx, val & CRYPDOM_CDCSR_EN);
+                syncCrypDomActiveState();
+            }
+            break;
+          case MISCREG_CD_PC_SR:
+            {
+                setMiscRegNoEffect(idx, val & CRYPDOM_SR_MASK);
+            }
+            break;
+          case MISCREG_CD_GPR_SR0:
             break;
           case MISCREG_VIRT:
             {
@@ -977,7 +1062,11 @@ ISA::setMiscReg(RegIndex idx, RegVal val)
             }
             break;
           default:
-            setMiscRegNoEffect(idx, val);
+            if (idx >= MISCREG_CD_GPR_SR1 && idx <= MISCREG_CD_GPR_SR31) {
+                setMiscRegNoEffect(idx, val & CRYPDOM_SR_MASK);
+            } else {
+                setMiscRegNoEffect(idx, val);
+            }
         }
     }
 }
@@ -989,6 +1078,7 @@ ISA::serialize(CheckpointOut &cp) const
 
     DPRINTF(Checkpoint, "Serializing Riscv Misc Registers\n");
     SERIALIZE_CONTAINER(miscRegFile);
+    SERIALIZE_SCALAR(_cdActive);
 }
 
 void
@@ -996,6 +1086,104 @@ ISA::unserialize(CheckpointIn &cp)
 {
     DPRINTF(Checkpoint, "Unserializing Riscv Misc Registers\n");
     UNSERIALIZE_CONTAINER(miscRegFile);
+    UNSERIALIZE_SCALAR(_cdActive);
+}
+
+void
+ISA::syncCrypDomActiveState()
+{
+    bool want_active = _enableCrypDom &&
+                       (miscRegFile[MISCREG_PRV] == PRV_U) &&
+                       ((miscRegFile[MISCREG_CDCSR] & CRYPDOM_CDCSR_EN) != 0);
+    if (want_active == _cdActive)
+        return;
+    if (!want_active && _cdActive) {
+        // Active -> Frozen/Kernel: snapshot live renamed CCRegs into CSR backing
+        if (tc) {
+            for (int i = 1; i < 32; ++i) {
+                miscRegFile[MISCREG_CD_GPR_SR0 + i] =
+                    tc->getReg(ccRegClass[i]) & CRYPDOM_SR_MASK;
+            }
+        }
+        miscRegFile[MISCREG_CD_GPR_SR0] = 0;
+        _cdActive = false;
+    } else if (want_active && !_cdActive) {
+        // Frozen/Kernel -> Active: restore CSR backing into live renamed CCRegs
+        if (tc) {
+            tc->setReg(ccRegClass[0], RegVal(0));
+            for (int i = 1; i < 32; ++i) {
+                tc->setReg(ccRegClass[i],
+                           miscRegFile[MISCREG_CD_GPR_SR0 + i] &
+                           CRYPDOM_SR_MASK);
+            }
+        }
+        _cdActive = true;
+    }
+}
+
+uint64_t
+ISA::crypdomXoshiroNext()
+{
+    uint64_t s0 = miscRegFile[MISCREG_CD_PRNG0];
+    uint64_t s1 = miscRegFile[MISCREG_CD_PRNG1];
+    uint64_t s2 = miscRegFile[MISCREG_CD_PRNG2];
+    uint64_t s3 = miscRegFile[MISCREG_CD_PRNG3];
+    if ((s0 | s1 | s2 | s3) == 0) {
+        s0 = 0x517cc1b727220a95ULL;
+        s1 = 0x9e3779b97f4a7c15ULL;
+        s2 = 0xbf58476d1ce4e5b9ULL;
+        s3 = 0x94d049bb133111ebULL;
+    }
+    auto rotl = [](uint64_t x, int k) -> uint64_t {
+        return (x << k) | (x >> (64 - k));
+    };
+    const uint64_t result = rotl(s1 * 5, 7) * 9;
+    const uint64_t t = s1 << 17;
+    s2 ^= s0;
+    s3 ^= s1;
+    s1 ^= s2;
+    s0 ^= s3;
+    s2 ^= t;
+    s3 = rotl(s3, 45);
+    miscRegFile[MISCREG_CD_PRNG0] = s0;
+    miscRegFile[MISCREG_CD_PRNG1] = s1;
+    miscRegFile[MISCREG_CD_PRNG2] = s2;
+    miscRegFile[MISCREG_CD_PRNG3] = s3;
+    return result;
+}
+
+uint32_t
+ISA::crypdomSampleOid()
+{
+    uint32_t oid;
+    do {
+        oid = static_cast<uint32_t>(crypdomXoshiroNext() & CRYPDOM_SR_OID_MASK);
+    } while (oid == 0);
+    return oid;
+}
+
+uint64_t
+ISA::crypdomEnc(uint64_t plain, uint8_t form_r, uint32_t oid,
+                uint8_t fid, uint64_t ea, uint64_t kh, uint64_t kl) const
+{
+    if (_crypdomBypassCipher)
+        return plain;
+    uint64_t th, tl;
+    crypdomBuildTweak(form_r, oid, fid, ea, th, tl);
+    return qarmav2_64_128(plain, kh, kl, th, tl,
+                          static_cast<int>(_crypdomRounds), true);
+}
+
+uint64_t
+ISA::crypdomDec(uint64_t cipher, uint8_t form_r, uint32_t oid,
+                uint8_t fid, uint64_t ea, uint64_t kh, uint64_t kl) const
+{
+    if (_crypdomBypassCipher)
+        return cipher;
+    uint64_t th, tl;
+    crypdomBuildTweak(form_r, oid, fid, ea, th, tl);
+    return qarmav2_64_128(cipher, kh, kl, th, tl,
+                          static_cast<int>(_crypdomRounds), false);
 }
 
 void

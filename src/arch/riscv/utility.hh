@@ -159,6 +159,10 @@ registerName(RegId reg)
             return str.str();
         }
         return VecRegNames[reg.index()];
+    } else if (reg.is(CCRegClass)) {
+        std::stringstream str;
+        str << "sr" << reg.index();
+        return str.str();
     } else  {
         /* It must be an InvalidRegClass, in RISC-V we should treat it as a
          * zero register for the disassembler to work correctly.

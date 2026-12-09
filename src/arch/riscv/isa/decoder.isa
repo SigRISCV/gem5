@@ -52,6 +52,7 @@ decode QUADRANT default Unknown::unknown() {
                 return std::make_shared<IllegalInstFault>("immediate = 0",
                                                            machInst);
             Rp2 = rvSext(sp + imm);
+            SrRp2 = SrSp;
         }}, uint64_t);
         format CompressedLoad {
             0x1: decode ENABLE_ZCD {
@@ -204,6 +205,8 @@ decode QUADRANT default Unknown::unknown() {
         0x1: decode RVTYPE {
             0x0: CJOp::c_jal({{
                 ra = rvSext(NPC);
+                SrRa = xc->tcBase()->readMiscRegNoEffect(MISCREG_CD_PC_SR) &
+                       CRYPDOM_SR_MASK;
                 NPC = rvSext(PC + imm);
             }}, IsDirectControl, IsUncondControl, IsCall);
             0x1: CIOp::c_addiw({{
@@ -287,6 +290,7 @@ decode QUADRANT default Unknown::unknown() {
                     0x0: decode CFUNCT2LOW {
                         0x0: c_sub({{
                             Rp1 = rvSext(Rp1 - Rp2);
+                            SrRp1 = cdPropagateSub(SrRp1, SrRp2);
                         }});
                         0x1: c_xor({{
                             Rp1 = rvSext(Rp1 ^ Rp2);
@@ -436,11 +440,19 @@ decode QUADRANT default Unknown::unknown() {
                         return std::make_shared<IllegalInstFault>(
                                 "source reg x0", machInst);
                     }
-                    NPC = rvSext(Rc1 & (~0x1));
+                    Addr target = rvSext(Rc1 & (~0x1));
+                    auto *isa = static_cast<RiscvISA::ISA *>(
+                        xc->tcBase()->getIsaPtr());
+                    if (isa->crypdomIsExitTarget(target)) {
+                        return std::make_shared<CrypDomSwitchReturnFault>(
+                            target, 0, rvSext(NPC));
+                    }
+                    NPC = target;
                 }}, IsIndirectControl, IsUncondControl);
                 default: CROp::c_mv({{
                     // RC1 == 0 is HINT
                     Rc1 = rvSext(Rc2);
+                    SrRc1 = SrRc2;
                 }});
             }
             0x1: decode RC2 {
@@ -455,13 +467,23 @@ decode QUADRANT default Unknown::unknown() {
                             xc->pcState(), virtualized);
                     }}, IsSerializeAfter, IsNonSpeculative, No_OpClass);
                     default: CJump::c_jalr({{
+                        Addr target = rvSext(Rc1 & (~0x1));
+                        auto *isa = static_cast<RiscvISA::ISA *>(
+                            xc->tcBase()->getIsaPtr());
+                        if (isa->crypdomIsExitTarget(target)) {
+                            return std::make_shared<CrypDomSwitchReturnFault>(
+                                target, ReturnAddrReg, rvSext(NPC));
+                        }
                         ra = rvSext(NPC);
-                        NPC = rvSext(Rc1 & (~0x1));
+                        SrRa = xc->tcBase()->readMiscRegNoEffect(MISCREG_CD_PC_SR) &
+                               CRYPDOM_SR_MASK;
+                        NPC = target;
                     }}, IsIndirectControl, IsUncondControl, IsCall);
                 }
                 default: CompressedROp::c_add({{
                     // RC1 == 0 is HINT
                     Rc1_sd = rvSext(Rc1_sd + Rc2_sd);
+                    SrRc1 = cdPropagateAdd(SrRc1, SrRc2);
                 }});
             }
         }
@@ -1333,6 +1355,13 @@ decode QUADRANT default Unknown::unknown() {
             }
         }
 
+        0x02: decode FUNCT3 {
+            0x0: CrypDomLoad::lf_d(false);
+            0x1: CrypDomLoad::lf_c(true);
+            0x2: CrypDomStore::sf_d(false);
+            0x3: CrypDomStore::sf_c(true);
+        }
+
         0x03: decode FUNCT3 {
             format FenceOp {
                 0x0: fence({{
@@ -1551,6 +1580,7 @@ decode QUADRANT default Unknown::unknown() {
             format IOp {
                 0x0: addi({{
                     Rd_sd = rvSext(Rs1_sd + imm);
+                    SrRd = SrRs1;
                 }});
                 0x2: slti({{
                     Rd = (rvSext(Rs1_sd) < imm) ? 1 : 0;
@@ -1671,6 +1701,8 @@ decode QUADRANT default Unknown::unknown() {
 
         0x05: UOp::auipc({{
             Rd = rvSext(PC + (sext<20>(imm) << 12));
+            SrRd = xc->tcBase()->readMiscRegNoEffect(MISCREG_CD_PC_SR) &
+                   CRYPDOM_SR_MASK;
         }});
 
         0x06: decode RVTYPE {
@@ -2288,9 +2320,11 @@ decode QUADRANT default Unknown::unknown() {
                     0x00: decode BS {
                         0x0: add({{
                             Rd = rvSext(Rs1_sd + Rs2_sd);
+                            SrRd = cdPropagateAdd(SrRs1, SrRs2);
                         }});
                         0x1: sub({{
                             Rd = rvSext(Rs1_sd - Rs2_sd);
+                            SrRd = cdPropagateSub(SrRs1, SrRs2);
                         }});
                     }
                     0x01: decode BS {
@@ -6016,6 +6050,19 @@ decode QUADRANT default Unknown::unknown() {
             }
         }
 
+        0x16: decode FUNCT3 {
+            0x0: decode FUNCT7 {
+                0x00: CrypDomSetOid::setoid();
+                0x01: CrypDomRstOid::rstoid();
+            }
+            0x2: CrypDomCalleeSave::calleesave();
+            0x3: CrypDomCalleeRestore::calleerestore();
+            0x4: decode FUNCT7 {
+                0x00: CrypDomSwitchs::switchs();
+            }
+            0x7: CrypDomDebug::crypdebug();
+        }
+
         0x18: decode FUNCT3 {
             format BOp {
                 0x0: beq({{
@@ -6065,13 +6112,24 @@ decode QUADRANT default Unknown::unknown() {
 
         0x19: decode FUNCT3 {
             0x0: Jump::jalr({{
+                Addr target = rvSext((imm + Rs1) & (~0x1));
+                auto *isa = static_cast<RiscvISA::ISA *>(
+                    xc->tcBase()->getIsaPtr());
+                if (isa->crypdomIsExitTarget(target)) {
+                    return std::make_shared<CrypDomSwitchReturnFault>(
+                        target, RD, rvSext(NPC));
+                }
                 Rd = rvSext(NPC);
-                NPC = rvSext((imm + Rs1) & (~0x1));
+                SrRd = xc->tcBase()->readMiscRegNoEffect(MISCREG_CD_PC_SR) &
+                       CRYPDOM_SR_MASK;
+                NPC = target;
             }}, IsIndirectControl, IsUncondControl);
         }
 
         0x1b: JOp::jal({{
             Rd = rvSext(NPC);
+            SrRd = xc->tcBase()->readMiscRegNoEffect(MISCREG_CD_PC_SR) &
+                   CRYPDOM_SR_MASK;
             NPC = rvSext(PC + imm);
         }}, IsDirectControl, IsUncondControl);
 

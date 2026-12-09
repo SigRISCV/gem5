@@ -100,6 +100,22 @@ LSQUnit::recvTimingResp(PacketPtr pkt)
     return ret;
 }
 
+Cycles
+LSQUnit::crypdomDecryptDelay(const DynInstPtr &inst)
+{
+    if (!inst->staticInst->isCrypDomLoad())
+        return Cycles(0);
+    Cycles dec_lat =
+        cpu->tcBase(lsqID)->getIsaPtr()->crypdomDecLatency();
+    if (dec_lat == Cycles(0))
+        return Cycles(0);
+    Cycles now = cpu->curCycle();
+    Cycles start_cycle = std::max(now, crypdomDecryptNextIssueCycle);
+    Cycles ready_cycle = start_cycle + dec_lat;
+    crypdomDecryptNextIssueCycle = start_cycle + Cycles(1);
+    return ready_cycle - now;
+}
+
 void
 LSQUnit::completeDataAccess(PacketPtr pkt)
 {
@@ -175,7 +191,24 @@ LSQUnit::completeDataAccess(PacketPtr pkt)
                     pkt->getHtmTransactionFailedInCacheRC() );
             }
 
-            writeback(inst, request->mainPacket());
+            if (inst->isLoad() && !inst->isStore() && !inst->isAtomic()) {
+                Cycles cd_delay = crypdomDecryptDelay(inst);
+                if (cd_delay > Cycles(0)) {
+                    PacketPtr orig_pkt = request->mainPacket();
+                    PacketPtr wb_pkt =
+                        new Packet(orig_pkt->req, MemCmd::ReadResp);
+                    wb_pkt->allocate();
+                    std::memcpy(wb_pkt->getPtr<uint8_t>(),
+                                orig_pkt->getConstPtr<uint8_t>(),
+                                orig_pkt->getSize());
+                    WritebackEvent *wb = new WritebackEvent(inst, wb_pkt, this);
+                    cpu->schedule(wb, cpu->clockEdge(cd_delay));
+                } else {
+                    writeback(inst, request->mainPacket());
+                }
+            } else {
+                writeback(inst, request->mainPacket());
+            }
             if (inst->isStore() || inst->isAtomic()) {
                 request->writebackDone();
                 completeStore(request->instruction()->sqIt);
@@ -1541,9 +1574,12 @@ LSQUnit::read(LSQRequest *request, ssize_t load_idx)
                         this);
 
                 // We'll say this has a 1 cycle load-store forwarding latency
-                // for now.
+                // for now, plus CrypDom pipelined decryption latency if active.
                 // @todo: Need to make this a parameter.
-                cpu->schedule(wb, curTick());
+                Cycles cd_delay = crypdomDecryptDelay(load_inst);
+                cpu->schedule(wb, cd_delay > Cycles(0)
+                                      ? cpu->clockEdge(cd_delay)
+                                      : curTick());
 
                 // Don't need to do anything special for split loads.
                 ++stats.forwLoads;

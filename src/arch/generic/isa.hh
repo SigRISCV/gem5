@@ -93,6 +93,9 @@ class BaseISA : public SimObject
     const RegClasses &regClasses() const { return _regClasses; }
     const std::string &getIsaName() const { return isaName; }
 
+    virtual Cycles crypdomDecLatency() const { return Cycles(0); }
+    virtual Cycles crypdomEncLatency() const { return Cycles(0); }
+
     // Locked memory handling functions.
     virtual void handleLockedRead(const RequestPtr &req) {}
     virtual void

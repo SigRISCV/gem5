@@ -1039,6 +1039,11 @@ LSQ::tryToSendToTransfers(LSQRequestPtr request)
             return;
         }
     } else {
+        /* If store encryption latency > 0, hold until QARMAv2-64 completes */
+        if (request->crypdomStorePath &&
+            request->crypdomReadyCycle > cpu.curCycle()) {
+            return;
+        }
         /* Store.  Can it be sent to the store buffer? */
         if (bufferable && !request->request->isLocalAccess()) {
             request->setState(LSQRequest::StoreToStoreBuffer);
@@ -1106,6 +1111,7 @@ LSQ::tryToSendToTransfers(LSQRequestPtr request)
                  *  repurpose this request's packet into a response packet */
                 storeBuffer.forwardStoreData(request, forwarding_slot);
                 request->packet->makeResponse();
+                prepareCrypDomLoadResponse(request);
 
                 /* Just move between queues, no access */
                 do_access = false;
@@ -1316,6 +1322,13 @@ LSQ::recvTimingResp(PacketPtr response)
         /* Response to a request from the transfers queue */
         request->retireResponse(response);
 
+        /* Start CrypDom decryption pipeline immediately upon D-cache return
+         * so multiple in-flight loads pipeline at 1/cycle instead of
+         * serializing at Execute::commit. */
+        if (request->isLoad && request->isComplete()) {
+            prepareCrypDomLoadResponse(request);
+        }
+
         DPRINTF(MinorMem, "Has outstanding packets?: %d %d\n",
             request->hasPacketsInMemSystem(), request->isComplete());
 
@@ -1422,7 +1435,9 @@ LSQ::LSQ(std::string name_, std::string dcache_port_name_,
     numStoresInTransfers(0),
     numAccessesIssuedToMemory(0),
     retryRequest(NULL),
-    cacheBlockMask(~(cpu_.cacheLineSize() - 1))
+    cacheBlockMask(~(cpu_.cacheLineSize() - 1)),
+    crypdomDecryptNextIssueCycle(cpu.numThreads, Cycles(0)),
+    crypdomEncryptNextIssueCycle(cpu.numThreads, Cycles(0))
 {
     if (in_memory_system_limit < 1) {
         fatal("%s: executeMaxAccessesInMemory must be >= 1 (%d)\n", name_,
@@ -1482,6 +1497,27 @@ LSQ::step()
     storeBuffer.step();
 }
 
+void
+LSQ::prepareCrypDomLoadResponse(LSQRequestPtr request)
+{
+    if (!request->crypdomLoadPath || request->crypdomResponsePrepared)
+        return;
+    request->crypdomResponsePrepared = true;
+    if (request->inst->translationFault != NoFault ||
+        request->skippedMemAccess()) {
+        return;
+    }
+    ThreadID tid = request->inst->id.threadId;
+    Cycles dec_lat =
+        cpu.threads[tid]->getTC()->getIsaPtr()->crypdomDecLatency();
+    if (dec_lat > Cycles(0)) {
+        Cycles start_cycle =
+            std::max(cpu.curCycle(), crypdomDecryptNextIssueCycle[tid]);
+        request->crypdomReadyCycle = start_cycle + dec_lat;
+        crypdomDecryptNextIssueCycle[tid] = start_cycle + Cycles(1);
+    }
+}
+
 LSQ::LSQRequestPtr
 LSQ::findResponse(MinorDynInstPtr inst)
 {
@@ -1493,7 +1529,12 @@ LSQ::findResponse(MinorDynInstPtr inst)
         /* Same instruction and complete access or a store that's
          *  capable of being moved to the store buffer */
         if (request->inst->id == inst->id) {
-            bool complete = request->isComplete();
+            if (request->isLoad && request->isComplete()) {
+                prepareCrypDomLoadResponse(request);
+            }
+            bool complete = request->isComplete() &&
+                !(request->crypdomLoadPath &&
+                  request->crypdomReadyCycle > cpu.curCycle());
             bool can_store = storeBuffer.canInsert();
             bool to_store_buffer = request->state ==
                 LSQRequest::StoreToStoreBuffer;
@@ -1573,6 +1614,17 @@ LSQ::needsToTick()
             storeBuffer.numUnissuedStores() != 0;
     }
 
+    if (!ret && !transfers.empty() &&
+        transfers.front()->crypdomLoadPath &&
+        transfers.front()->crypdomReadyCycle > cpu.curCycle()) {
+        ret = true;
+    }
+    if (!ret && !requests.empty() &&
+        requests.front()->crypdomStorePath &&
+        requests.front()->crypdomReadyCycle > cpu.curCycle()) {
+        ret = true;
+    }
+
     if (ret)
         DPRINTF(Activity, "Need to tick\n");
 
@@ -1638,6 +1690,21 @@ LSQ::pushRequest(MinorDynInstPtr inst, bool isLoad, uint8_t *data,
 
     if (inst->traceData)
         inst->traceData->setMem(addr, size, flags);
+
+    if (isLoad && inst->staticInst->isCrypDomLoad()) {
+        request->crypdomLoadPath = true;
+    } else if (!isLoad && inst->staticInst->isCrypDomStore()) {
+        ThreadID tid = inst->id.threadId;
+        Cycles enc_lat =
+            cpu.threads[tid]->getTC()->getIsaPtr()->crypdomEncLatency();
+        if (enc_lat > Cycles(0)) {
+            request->crypdomStorePath = true;
+            Cycles start_cycle =
+                std::max(cpu.curCycle(), crypdomEncryptNextIssueCycle[tid]);
+            request->crypdomReadyCycle = start_cycle + enc_lat;
+            crypdomEncryptNextIssueCycle[tid] = start_cycle + Cycles(1);
+        }
+    }
 
     int cid = cpu.threads[inst->id.threadId]->getTC()->contextId();
     request->request->setContext(cid);

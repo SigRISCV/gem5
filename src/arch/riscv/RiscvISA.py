@@ -129,6 +129,25 @@ class RiscvISA(BaseISA):
         False, "Resumable non-maskable interrupt in FS mode"
     )
 
+    enable_crypdom = Param.Bool(
+        True, "Enable CrypDom xcrypdom0p1 cryptographic data ownership"
+    )
+    crypdom_rounds = Param.Unsigned(
+        9, "QARMAv2-64 rounds (9=3-cycle, 6=2-cycle, 3=1-cycle)"
+    )
+    crypdom_enc_latency = Param.Cycles(
+        0, "Additional store encryption latency cycles (0=hidden by DTLB)"
+    )
+    crypdom_dec_latency = Param.Cycles(
+        3, "Load decryption pipeline latency cycles (3/2/1 for r=9/6/3)"
+    )
+    crypdom_bypass_cipher = Param.Bool(
+        False, "Bypass QARMAv2-64 cipher for fast functional debugging"
+    )
+    crypdom_trace_faults = Param.Bool(
+        False, "Log CrypDom architectural faults to stderr"
+    )
+
     wfi_resume_on_pending = Param.Bool(
         False,
         "If wfi_resume_on_pending is set to True, the hart will resume "

@@ -33,6 +33,7 @@
 
 #include "arch/riscv/insts/static_inst.hh"
 #include "arch/riscv/isa.hh"
+#include "arch/riscv/regs/int.hh"
 #include "arch/riscv/mmu.hh"
 #include "arch/riscv/pmp.hh"
 #include "arch/riscv/regs/misc.hh"
@@ -332,6 +333,20 @@ SyscallFault::invokeSE(ThreadContext *tc, const StaticInstPtr &inst)
     tc->pcState(pc_state);
 
     tc->getSystemPtr()->workload->syscall(tc);
+}
+
+void
+CrypDomSwitchReturnFault::invoke(ThreadContext *tc, const StaticInstPtr &inst)
+{
+    if (_rdIdx != 0) {
+        tc->setReg(intRegClass[_rdIdx], _linkPc);
+    }
+    RegVal cdcsr = tc->readMiscRegNoEffect(MISCREG_CDCSR);
+    tc->setMiscReg(MISCREG_CDCSR, cdcsr | CRYPDOM_CDCSR_EN);
+
+    auto pc_state = tc->pcState().as<PCState>();
+    pc_state.set(_targetPc);
+    tc->pcState(pc_state);
 }
 
 bool

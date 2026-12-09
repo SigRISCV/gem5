@@ -1,0 +1,74 @@
+// -*- mode:c++ -*-
+// CrypDom xcrypdom0p1 ISA decoder formats
+
+def format CrypDomLoad(is_cap) {{
+    decode_block = '''
+        if (machInst.rv_type != RV64)
+            return new Unknown(machInst);
+        return new CrypDomLoadInst("%(mnemonic)s", machInst, %(is_cap)s);
+    ''' % {'mnemonic': name, 'is_cap': is_cap}
+}};
+
+def format CrypDomStore(is_cap) {{
+    decode_block = '''
+        if (machInst.rv_type != RV64)
+            return new Unknown(machInst);
+        return new CrypDomStoreInst("%(mnemonic)s", machInst, %(is_cap)s);
+    ''' % {'mnemonic': name, 'is_cap': is_cap}
+}};
+
+def format CrypDomSetOid() {{
+    decode_block = '''
+        if (machInst.rv_type != RV64 || machInst.rs2 != 0)
+            return new Unknown(machInst);
+        return new CrypDomSetOidInst(machInst);
+    '''
+}};
+
+def format CrypDomRstOid() {{
+    decode_block = '''
+        if (machInst.rv_type != RV64 || machInst.rs2 != 0)
+            return new Unknown(machInst);
+        return new CrypDomRstOidInst(machInst);
+    '''
+}};
+
+def format CrypDomCalleeSave() {{
+    decode_block = '''
+        {
+            unsigned seq = static_cast<unsigned>(machInst.rd);
+            unsigned s_count = seq & 0xFu;
+            bool has_ra = (seq >> 4) & 1u;
+            if (machInst.rv_type != RV64 || s_count > 12 || (!has_ra && s_count == 0))
+                return new Unknown(machInst);
+            return new CrypDomCalleeSaveMacro(machInst);
+        }
+    '''
+}};
+
+def format CrypDomCalleeRestore() {{
+    decode_block = '''
+        {
+            unsigned seq = static_cast<unsigned>(machInst.rd);
+            unsigned s_count = seq & 0xFu;
+            bool has_ra = (seq >> 4) & 1u;
+            if (machInst.rv_type != RV64 || s_count > 12 || (!has_ra && s_count == 0))
+                return new Unknown(machInst);
+            return new CrypDomCalleeRestoreMacro(machInst);
+        }
+    '''
+}};
+
+def format CrypDomSwitchs() {{
+    decode_block = '''
+        if (machInst.rv_type != RV64)
+            return new Unknown(machInst);
+        return new CrypDomSwitchsInst(machInst);
+    '''
+}};
+
+def format CrypDomDebug() {{
+    decode_block = '''
+        return new CrypDomDebugInst(machInst);
+    '''
+}};

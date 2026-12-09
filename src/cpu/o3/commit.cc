@@ -1021,8 +1021,12 @@ Commit::commitInsts()
                        head_inst->isCompleted() ||
                        !head_inst->readPredicate());
 
-                // Updates misc. registers.
+                // Updates misc. registers (suppress TC squash while committing;
+                // CrypDom active-mode transitions synchronize CCRegs here).
+                bool prev_no_squash = thread[tid]->noSquashFromTC;
+                thread[tid]->noSquashFromTC = true;
                 head_inst->updateMiscRegs();
+                thread[tid]->noSquashFromTC = prev_no_squash;
 
                 // Check instruction execution if it successfully commits and
                 // is not carrying a fault.

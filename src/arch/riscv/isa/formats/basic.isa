@@ -75,6 +75,32 @@ def template BasicDecode {{
     return new %(class_name)s(machInst);
 }};
 
+// CrypDom helper: auto-clear destination ShadowReg on GPR-writing instructions
+// unless explicitly propagated or exempted (in-place c_addi / c_addi16sp).
+let {{
+import re
+
+def cdAutoClearSr(code, inst_name=''):
+    if not code or inst_name in ('c_addi', 'c_addi16sp'):
+        return code
+    pairs = [
+        ('Rd',  'SrRd'),
+        ('Rc1', 'SrRc1'),
+        ('Rp1', 'SrRp1'),
+        ('Rp2', 'SrRp2'),
+        ('ra',  'SrRa'),
+    ]
+    extra = []
+    for gpr, sr in pairs:
+        if re.search(r'\b' + sr + r'\b\s*=', code):
+            continue
+        if re.search(r'\b' + gpr + r'(?:_[a-z]{2})?\s*=(?!=)', code):
+            extra.append(f'{sr} = 0;')
+    if extra:
+        return code + '\n' + '\n'.join(extra) + '\n'
+    return code
+}};
+
 // The most basic instruction format...
 def format BasicOp(code, *flags) {{
     iop = InstObjParams(name, Name, 'RiscvStaticInst', code, flags)

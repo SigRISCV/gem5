@@ -82,6 +82,7 @@ enum ExceptionCode : uint64_t
     VIRTUAL_INST = 22,    // H-extension
     STORE_GUEST_PAGE = 23,// H-extension
     AMO_GUEST_PAGE = 23,  // H-extension
+    CRYPDOM_FAULT = 24,   // CrypDom xcrypdom0p1 custom fault
 
     INT_SOFTWARE_SUPER = 1,
     INT_SOFTWARE_VIRTUAL_SUPER = 2, // H-extension
@@ -166,6 +167,7 @@ const RegVal DELEGABLE_EXCPS = 0
     | (1ULL << INST_PAGE)
     | (1ULL << LOAD_PAGE)
     | (1ULL << STORE_PAGE)
+    | (1ULL << CRYPDOM_FAULT)
     ;
 
 

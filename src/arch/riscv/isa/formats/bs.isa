@@ -39,6 +39,7 @@ def template BSConstructor {{
 }};
 
 def format BSOp(code, bs_code='bs = (uint8_t)BS;', *opt_flags) {{
+    code = cdAutoClearSr(code, name)
     iop = InstObjParams(name, Name, 'BSOp',
         {'bs_code': bs_code, 'code': code}, opt_flags)
     header_output = BasicDeclare.subst(iop)

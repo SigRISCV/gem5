@@ -166,6 +166,12 @@ class LSQ : public Named
         /** Address translation is delayed due to table walk */
         bool isTranslationDelayed;
 
+        /** CrypDom pipelined QARMAv2-64 timing state (zero on baseline/plain) */
+        bool crypdomLoadPath = false;
+        bool crypdomStorePath = false;
+        bool crypdomResponsePrepared = false;
+        Cycles crypdomReadyCycle = Cycles(0);
+
         enum LSQRequestState
         {
             NotIssued, /* Newly created */
@@ -620,6 +626,12 @@ class LSQ : public Named
 
     /** Address Mask for a cache block (e.g. ~(cache_block_size-1)) */
     Addr cacheBlockMask;
+
+    /** Per-thread next issue cycle for pipelined CrypDom QARMAv2-64 units */
+    std::vector<Cycles> crypdomDecryptNextIssueCycle;
+    std::vector<Cycles> crypdomEncryptNextIssueCycle;
+
+    void prepareCrypDomLoadResponse(LSQRequestPtr request);
 
   protected:
     /** Try and issue a memory access for a translated request at the

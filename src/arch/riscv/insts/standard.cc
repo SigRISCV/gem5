@@ -53,9 +53,9 @@ RegOp::generateDisassembly(Addr pc, const loader::SymbolTable *symtab) const
     std::stringstream ss;
     ss << mnemonic << ' ' << registerName(destRegIdx(0)) << ", " <<
         registerName(srcRegIdx(0));
-    if (_numSrcRegs >= 2)
+    if (_numSrcRegs >= 2 && !srcRegIdx(1).is(CCRegClass))
         ss << ", " << registerName(srcRegIdx(1));
-    if (_numSrcRegs >= 3)
+    if (_numSrcRegs >= 3 && !srcRegIdx(2).is(CCRegClass))
         ss << ", " << registerName(srcRegIdx(2));
     return ss.str();
 }
