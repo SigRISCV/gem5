@@ -1169,6 +1169,8 @@ uint64_t
 ISA::crypdomEnc(uint64_t plain, uint8_t form_r, uint32_t oid,
                 uint8_t fid, uint64_t ea, uint64_t kh, uint64_t kl) const
 {
+    if (form_r == 1 && plain == 0)
+        return 0;
     if (_crypdomBypassCipher)
         return plain;
     uint64_t th, tl;
@@ -1181,6 +1183,8 @@ uint64_t
 ISA::crypdomDec(uint64_t cipher, uint8_t form_r, uint32_t oid,
                 uint8_t fid, uint64_t ea, uint64_t kh, uint64_t kl) const
 {
+    if (form_r == 1 && cipher == 0)
+        return 0;
     if (_crypdomBypassCipher)
         return cipher;
     uint64_t th, tl;
