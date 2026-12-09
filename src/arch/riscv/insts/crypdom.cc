@@ -980,6 +980,8 @@ CrypDomSwitchsInst::execute(ExecContext *xc, trace::InstRecord *traceData) const
             xc->setMiscReg(MISCREG_CD_EXIT_PC, exit_pc);
             xc->setMiscReg(MISCREG_CDCSR, cdcsr & ~CRYPDOM_CDCSR_EN);
         } else if (isa->crypdomIsExitTarget(target)) {
+            pc.npc(target);
+            xc->pcState(pc);
             return std::make_shared<CrypDomSwitchReturnFault>(
                 target, machInst.rd, link_pc);
         }

@@ -444,6 +444,7 @@ decode QUADRANT default Unknown::unknown() {
                     auto *isa = static_cast<RiscvISA::ISA *>(
                         xc->tcBase()->getIsaPtr());
                     if (isa->crypdomIsExitTarget(target)) {
+                        NPC = target;
                         return std::make_shared<CrypDomSwitchReturnFault>(
                             target, 0, rvSext(NPC));
                     }
@@ -471,8 +472,10 @@ decode QUADRANT default Unknown::unknown() {
                         auto *isa = static_cast<RiscvISA::ISA *>(
                             xc->tcBase()->getIsaPtr());
                         if (isa->crypdomIsExitTarget(target)) {
+                            Addr link_pc = rvSext(NPC);
+                            NPC = target;
                             return std::make_shared<CrypDomSwitchReturnFault>(
-                                target, ReturnAddrReg, rvSext(NPC));
+                                target, ReturnAddrReg, link_pc);
                         }
                         ra = rvSext(NPC);
                         SrRa = xc->tcBase()->readMiscRegNoEffect(MISCREG_CD_PC_SR) &
@@ -6116,8 +6119,10 @@ decode QUADRANT default Unknown::unknown() {
                 auto *isa = static_cast<RiscvISA::ISA *>(
                     xc->tcBase()->getIsaPtr());
                 if (isa->crypdomIsExitTarget(target)) {
+                    Addr link_pc = rvSext(NPC);
+                    NPC = target;
                     return std::make_shared<CrypDomSwitchReturnFault>(
-                        target, RD, rvSext(NPC));
+                        target, RD, link_pc);
                 }
                 Rd = rvSext(NPC);
                 SrRd = xc->tcBase()->readMiscRegNoEffect(MISCREG_CD_PC_SR) &
