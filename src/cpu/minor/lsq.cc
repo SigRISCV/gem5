@@ -77,6 +77,14 @@ LSQ::LSQRequest::LSQRequest(LSQ &port_, MinorDynInstPtr inst_, bool isLoad_,
 void
 LSQ::LSQRequest::tryToSuppressFault()
 {
+    // CrypDom memory instructions never suppress translation faults, and
+    // re-entering initiateAcc() after a delayed DTLB walk can observe
+    // updated architectural/CSR state (e.g. from a committed switchs/trap).
+    if (inst->staticInst->isCrypDomLoad() ||
+        inst->staticInst->isCrypDomStore()) {
+        return;
+    }
+
     SimpleThread &thread = *port.cpu.threads[inst->id.threadId];
     std::unique_ptr<PCStateBase> old_pc(thread.pcState().clone());
     ExecContext context(port.cpu, thread, port.execute, inst);
