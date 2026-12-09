@@ -239,6 +239,19 @@ class StaticInst : public RefCounted, public StaticInstFlags
 
     virtual bool isCrypDomLoad() const { return false; }
     virtual bool isCrypDomStore() const { return false; }
+    virtual bool isCrypDomSwitchs() const { return false; }
+    virtual bool crypdomLoadNeedsDecrypt(ExecContext *xc) const
+    {
+        return isCrypDomLoad();
+    }
+    virtual bool crypdomLoadNeedsDecryptTC(ThreadContext *tc) const
+    {
+        return isCrypDomLoad();
+    }
+    virtual bool crypdomStoreNeedsEncryptTC(ThreadContext *tc) const
+    {
+        return isCrypDomStore();
+    }
 
     virtual uint64_t getEMI() const { return 0; }
 

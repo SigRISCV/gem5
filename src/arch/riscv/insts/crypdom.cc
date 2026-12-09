@@ -61,7 +61,7 @@ checkKeyAndOid(ExecContext *xc, ISA *isa, ExtMachInst machInst, RegVal base_sr,
         return std::make_shared<IllegalInstFault>("CrypDom disabled", machInst);
     }
     if (xc->tcBase()->readMiscRegNoEffect(MISCREG_PRV) == PRV_U) {
-        if ((xc->tcBase()->readMiscRegNoEffect(MISCREG_CDCSR) & CRYPDOM_CDCSR_EN) == 0) {
+        if (!xc->crypdomEffectiveEn()) {
             return makeCrypDomFault(xc, isa, ea,
                                     "field-domain access with CDCSR.EN==0");
         }
@@ -95,7 +95,7 @@ class CdVmapPackMicro : public RiscvMicroInst
   public:
     CdVmapPackMicro(ExtMachInst machInst, bool has_ra, unsigned start_k,
                     unsigned count, bool has_prev)
-        : RiscvMicroInst("cd_vmap_pack", machInst, IntAluOp),
+        : RiscvMicroInst("cd_vmap_pack", machInst, No_OpClass),
           _startK(start_k), _count(count), _hasPrev(has_prev)
     {
         setRegIdxArrays(
@@ -127,8 +127,7 @@ class CdVmapPackMicro : public RiscvMicroInst
                                                       machInst);
         }
         bool is_u = (xc->tcBase()->readMiscRegNoEffect(MISCREG_PRV) == PRV_U);
-        if (is_u &&
-            (xc->tcBase()->readMiscRegNoEffect(MISCREG_CDCSR) & CRYPDOM_CDCSR_EN) == 0) {
+        if (is_u && !xc->crypdomEffectiveEn()) {
             return makeCrypDomFault(xc, isa, xc->pcState().instAddr(),
                                     "calleesave with CDCSR.EN==0");
         }
@@ -186,6 +185,12 @@ class CdCsSaveRegMicro : public RiscvMicroInst
     }
 
     bool isCrypDomStore() const override { return true; }
+    bool
+    crypdomStoreNeedsEncryptTC(ThreadContext *tc) const override
+    {
+        return (tc->readMiscRegNoEffect(MISCREG_PRV) == PRV_U) &&
+               ((tc->getReg(ccRegClass[_regIdx]) & CRYPDOM_SR_VALID) != 0);
+    }
 
     Fault
     prepareStore(ExecContext *xc, Addr &ea, uint64_t &ct) const
@@ -219,7 +224,8 @@ class CdCsSaveRegMicro : public RiscvMicroInst
         } else {
             plain = val;
         }
-        ct = isa->crypdomEnc(plain, v, base_oid, CRYPDOM_FID_CS, ea, kh, kl);
+        ct = v ? isa->crypdomEnc(plain, 1, base_oid, CRYPDOM_FID_CS, ea, kh, kl)
+               : plain;
         return NoFault;
     }
 
@@ -288,6 +294,10 @@ class CdVmapStoreMicro : public RiscvMicroInst
     }
 
     bool isCrypDomStore() const override { return true; }
+    bool crypdomStoreNeedsEncryptTC(ThreadContext *tc) const override
+    {
+        return false;
+    }
 
     Fault
     prepareStore(ExecContext *xc, Addr &ea0, uint64_t &ct) const
@@ -380,6 +390,14 @@ class CdVmapLoadMicro : public RiscvMicroInst
     }
 
     bool isCrypDomLoad() const override { return true; }
+    bool crypdomLoadNeedsDecrypt(ExecContext *xc) const override
+    {
+        return false;
+    }
+    bool crypdomLoadNeedsDecryptTC(ThreadContext *tc) const override
+    {
+        return false;
+    }
 
     Fault
     checkAndAddr(ExecContext *xc, Addr &ea0, uint64_t &kh, uint64_t &kl,
@@ -500,6 +518,16 @@ class CdCsRestoreRegMicro : public RiscvMicroInst
     }
 
     bool isCrypDomLoad() const override { return true; }
+    bool
+    crypdomLoadNeedsDecrypt(ExecContext *xc) const override
+    {
+        return ((xc->getRegOperand(this, 1) >> _k) & 1ULL) != 0;
+    }
+    bool
+    crypdomLoadNeedsDecryptTC(ThreadContext *tc) const override
+    {
+        return ((tc->getReg(int_reg::Ureg0) >> _k) & 1ULL) != 0;
+    }
 
     Fault
     finishRestore(ExecContext *xc, Addr ea, uint64_t ct, uint64_t vmap,
@@ -508,7 +536,8 @@ class CdCsRestoreRegMicro : public RiscvMicroInst
         auto *isa = static_cast<ISA *>(xc->tcBase()->getIsaPtr());
         uint8_t v = static_cast<uint8_t>((vmap >> _k) & 1ULL);
         uint64_t pt =
-            isa->crypdomDec(ct, v, base_oid, CRYPDOM_FID_CS, ea, kh, kl);
+            v ? isa->crypdomDec(ct, 1, base_oid, CRYPDOM_FID_CS, ea, kh, kl)
+              : ct;
         bool is_u = (xc->tcBase()->readMiscRegNoEffect(MISCREG_PRV) == PRV_U);
         if (v && is_u) {
             uint32_t oid = static_cast<uint32_t>(
@@ -867,7 +896,7 @@ CrypDomSetOidInst::execute(ExecContext *xc, trace::InstRecord *traceData) const
     RegVal src = xc->getRegOperand(this, 0);
     bool is_u = (xc->tcBase()->readMiscRegNoEffect(MISCREG_PRV) == PRV_U);
     if (is_u) {
-        if ((xc->tcBase()->readMiscRegNoEffect(MISCREG_CDCSR) & CRYPDOM_CDCSR_EN) == 0) {
+        if (!xc->crypdomEffectiveEn()) {
             return makeCrypDomFault(xc, isa, xc->pcState().instAddr(),
                                     "setoid with CDCSR.EN==0");
         }
@@ -917,7 +946,7 @@ CrypDomRstOidInst::execute(ExecContext *xc, trace::InstRecord *traceData) const
     }
     RegVal src = xc->getRegOperand(this, 0);
     if (xc->tcBase()->readMiscRegNoEffect(MISCREG_PRV) == PRV_U &&
-        (xc->tcBase()->readMiscRegNoEffect(MISCREG_CDCSR) & CRYPDOM_CDCSR_EN) == 0) {
+        !xc->crypdomEffectiveEn()) {
         return makeCrypDomFault(xc, isa, xc->pcState().instAddr(),
                                 "rstoid with CDCSR.EN==0");
     }
@@ -953,8 +982,14 @@ CrypDomSwitchsInst::CrypDomSwitchsInst(ExtMachInst machInst)
     flags[IsControl] = true;
     flags[IsIndirectControl] = true;
     flags[IsUncondControl] = true;
-    flags[IsNonSpeculative] = true;
-    flags[IsSerializeAfter] = true;
+    // Compiler-emitted SWITCHS (rs2 == x0 -> exit_pc = pc + 4) runs
+    // speculatively at 1-cycle latency using Shadow-RAT freeze in O3::Rename
+    // and ExecContext CCReg Write-Enable gating in Minor/Simple CPUs.
+    // Custom exit_pc (rs2 != x0) serializes so Rename can resync CD_EXIT_PC.
+    if (machInst.rs2 != 0) {
+        flags[IsNonSpeculative] = true;
+        flags[IsSerializeAfter] = true;
+    }
     if (machInst.rd == int_reg::_RaIdx)
         flags[IsCall] = true;
 }
@@ -975,15 +1010,12 @@ CrypDomSwitchsInst::execute(ExecContext *xc, trace::InstRecord *traceData) const
     Addr exit_pc = (machInst.rs2 == 0) ? link_pc : rs2_val;
 
     if (xc->tcBase()->readMiscRegNoEffect(MISCREG_PRV) == PRV_U) {
-        RegVal cdcsr = xc->tcBase()->readMiscRegNoEffect(MISCREG_CDCSR);
-        if ((cdcsr & CRYPDOM_CDCSR_EN) != 0) {
+        if (xc->crypdomEffectiveEn()) {
             xc->setMiscReg(MISCREG_CD_EXIT_PC, exit_pc);
-            xc->setMiscReg(MISCREG_CDCSR, cdcsr & ~CRYPDOM_CDCSR_EN);
-        } else if (isa->crypdomIsExitTarget(target)) {
-            pc.npc(target);
-            xc->pcState(pc);
-            return std::make_shared<CrypDomSwitchReturnFault>(
-                target, machInst.rd, link_pc);
+            xc->setMiscReg(MISCREG_CDCSR, RegVal(0));
+        } else if (xc->crypdomIsExitTarget(target)) {
+            xc->setMiscReg(MISCREG_CDCSR, CRYPDOM_CDCSR_EN);
+            xc->setMiscReg(MISCREG_CD_EXIT_PC, RegVal(0));
         }
     }
 
@@ -1090,7 +1122,7 @@ CrypDomDebugInst::execute(ExecContext *xc, trace::InstRecord *traceData) const
         std::fprintf(stderr, "%" PRId64, static_cast<int64_t>(rs1_val));
         break;
       case 3:
-        result = isa->isCrypDomActive()
+        result = isa->crypdomSpecEnFromCsr()
                      ? (rs1_sr_live & CRYPDOM_SR_MASK)
                      : read_sr(machInst.rs1);
         break;

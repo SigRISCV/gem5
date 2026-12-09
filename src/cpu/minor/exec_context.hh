@@ -220,12 +220,26 @@ class ExecContext : public gem5::ExecContext
         return thread.getWritableReg(reg);
     }
 
+    bool
+    crypdomEffectiveEn() const override
+    {
+        return thread.getTC()->getIsaPtr()->crypdomSpecEnFromCsr();
+    }
+
+    bool
+    crypdomIsExitTarget(Addr target) const override
+    {
+        return thread.getTC()->getIsaPtr()->crypdomIsExitTargetFromCsr(target);
+    }
+
     void
     setRegOperand(const StaticInst *si, int idx, RegVal val) override
     {
         const RegId &reg = si->destRegIdx(idx);
         int tid = thread.threadId();
         if (reg.is(InvalidRegClass))
+            return;
+        if (reg.is(CCRegClass) && !crypdomEffectiveEn())
             return;
         switch (reg.classValue()) {
             case IntRegClass:

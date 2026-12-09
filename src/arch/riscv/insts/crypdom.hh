@@ -101,6 +101,8 @@ class CrypDomSwitchsInst : public RiscvStaticInst
   public:
     CrypDomSwitchsInst(ExtMachInst machInst);
 
+    bool isCrypDomSwitchs() const override { return true; }
+
     Fault execute(ExecContext *xc, trace::InstRecord *traceData) const override;
     std::unique_ptr<PCStateBase> branchTarget(ThreadContext *tc) const override;
     std::string generateDisassembly(

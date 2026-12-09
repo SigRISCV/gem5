@@ -318,6 +318,18 @@ class DynInst : public ExecContext, public RefCounted
     /** The thread this instruction is from. */
     ThreadID threadNumber = 0;
 
+    /** Speculative CrypDom Shadow-RAT state captured in O3::Rename. */
+    bool cdSpecActive = false;
+    bool cdSpecFrozenBefore = false;
+    Addr cdSpecExitPcBefore = 0;
+
+    bool crypdomEffectiveEn() const override { return cdSpecActive; }
+    bool
+    crypdomIsExitTarget(Addr target) const override
+    {
+        return cdSpecFrozenBefore && target == cdSpecExitPcBefore;
+    }
+
     /** Iterator pointing to this BaseDynInst in the list of all insts. */
     ListIt instListIt;
 

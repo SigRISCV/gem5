@@ -233,6 +233,31 @@ class ISA : public BaseISA
     bool crypdomBypassCipher() const { return _crypdomBypassCipher; }
     bool crypdomTraceFaults() const { return _crypdomTraceFaults; }
     bool isCrypDomActive() const { return _cdActive; }
+    bool crypdomIsUserMode() const override
+    {
+        return _enableCrypDom && (miscRegFile[MISCREG_PRV] == PRV_U);
+    }
+    bool crypdomSpecEnFromCsr() const override
+    {
+        return _enableCrypDom &&
+               (miscRegFile[MISCREG_PRV] == PRV_U) &&
+               ((miscRegFile[MISCREG_CDCSR] & CRYPDOM_CDCSR_EN) != 0);
+    }
+    bool crypdomSpecFrozenFromCsr(Addr &exit_pc) const override
+    {
+        if (_enableCrypDom &&
+            miscRegFile[MISCREG_PRV] == PRV_U &&
+            (miscRegFile[MISCREG_CDCSR] & CRYPDOM_CDCSR_EN) == 0) {
+            exit_pc = miscRegFile[MISCREG_CD_EXIT_PC];
+            return true;
+        }
+        exit_pc = 0;
+        return false;
+    }
+    bool crypdomIsExitTargetFromCsr(Addr target_pc) const override
+    {
+        return crypdomIsExitTarget(target_pc);
+    }
 
     void syncCrypDomActiveState();
     uint64_t crypdomXoshiroNext();

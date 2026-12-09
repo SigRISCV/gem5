@@ -1691,12 +1691,14 @@ LSQ::pushRequest(MinorDynInstPtr inst, bool isLoad, uint8_t *data,
     if (inst->traceData)
         inst->traceData->setMem(addr, size, flags);
 
-    if (isLoad && inst->staticInst->isCrypDomLoad()) {
+    ThreadID cd_tid = inst->id.threadId;
+    ThreadContext *cd_tc = cpu.threads[cd_tid]->getTC();
+    if (isLoad && inst->staticInst->crypdomLoadNeedsDecryptTC(cd_tc)) {
         request->crypdomLoadPath = true;
-    } else if (!isLoad && inst->staticInst->isCrypDomStore()) {
-        ThreadID tid = inst->id.threadId;
+    } else if (!isLoad && inst->staticInst->crypdomStoreNeedsEncryptTC(cd_tc)) {
+        ThreadID tid = cd_tid;
         Cycles enc_lat =
-            cpu.threads[tid]->getTC()->getIsaPtr()->crypdomEncLatency();
+            cd_tc->getIsaPtr()->crypdomEncLatency();
         if (enc_lat > Cycles(0)) {
             request->crypdomStorePath = true;
             Cycles start_cycle =

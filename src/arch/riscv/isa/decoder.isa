@@ -441,12 +441,9 @@ decode QUADRANT default Unknown::unknown() {
                                 "source reg x0", machInst);
                     }
                     Addr target = rvSext(Rc1 & (~0x1));
-                    auto *isa = static_cast<RiscvISA::ISA *>(
-                        xc->tcBase()->getIsaPtr());
-                    if (isa->crypdomIsExitTarget(target)) {
-                        NPC = target;
-                        return std::make_shared<CrypDomSwitchReturnFault>(
-                            target, 0, rvSext(NPC));
+                    if (xc->crypdomIsExitTarget(target)) {
+                        xc->setMiscReg(MISCREG_CDCSR, CRYPDOM_CDCSR_EN);
+                        xc->setMiscReg(MISCREG_CD_EXIT_PC, RegVal(0));
                     }
                     NPC = target;
                 }}, IsIndirectControl, IsUncondControl);
@@ -469,17 +466,15 @@ decode QUADRANT default Unknown::unknown() {
                     }}, IsSerializeAfter, IsNonSpeculative, No_OpClass);
                     default: CJump::c_jalr({{
                         Addr target = rvSext(Rc1 & (~0x1));
-                        auto *isa = static_cast<RiscvISA::ISA *>(
-                            xc->tcBase()->getIsaPtr());
-                        if (isa->crypdomIsExitTarget(target)) {
-                            Addr link_pc = rvSext(NPC);
-                            NPC = target;
-                            return std::make_shared<CrypDomSwitchReturnFault>(
-                                target, ReturnAddrReg, link_pc);
-                        }
+                        bool cd_exit = xc->crypdomIsExitTarget(target);
                         ra = rvSext(NPC);
-                        SrRa = xc->tcBase()->readMiscRegNoEffect(MISCREG_CD_PC_SR) &
-                               CRYPDOM_SR_MASK;
+                        if (!cd_exit) {
+                            SrRa = xc->tcBase()->readMiscRegNoEffect(MISCREG_CD_PC_SR) &
+                                   CRYPDOM_SR_MASK;
+                        } else {
+                            xc->setMiscReg(MISCREG_CDCSR, CRYPDOM_CDCSR_EN);
+                            xc->setMiscReg(MISCREG_CD_EXIT_PC, RegVal(0));
+                        }
                         NPC = target;
                     }}, IsIndirectControl, IsUncondControl, IsCall);
                 }
@@ -6116,17 +6111,15 @@ decode QUADRANT default Unknown::unknown() {
         0x19: decode FUNCT3 {
             0x0: Jump::jalr({{
                 Addr target = rvSext((imm + Rs1) & (~0x1));
-                auto *isa = static_cast<RiscvISA::ISA *>(
-                    xc->tcBase()->getIsaPtr());
-                if (isa->crypdomIsExitTarget(target)) {
-                    Addr link_pc = rvSext(NPC);
-                    NPC = target;
-                    return std::make_shared<CrypDomSwitchReturnFault>(
-                        target, RD, link_pc);
-                }
+                bool cd_exit = xc->crypdomIsExitTarget(target);
                 Rd = rvSext(NPC);
-                SrRd = xc->tcBase()->readMiscRegNoEffect(MISCREG_CD_PC_SR) &
-                       CRYPDOM_SR_MASK;
+                if (!cd_exit) {
+                    SrRd = xc->tcBase()->readMiscRegNoEffect(MISCREG_CD_PC_SR) &
+                           CRYPDOM_SR_MASK;
+                } else {
+                    xc->setMiscReg(MISCREG_CDCSR, CRYPDOM_CDCSR_EN);
+                    xc->setMiscReg(MISCREG_CD_EXIT_PC, RegVal(0));
+                }
                 NPC = target;
             }}, IsIndirectControl, IsUncondControl);
         }
@@ -6217,7 +6210,7 @@ decode QUADRANT default Unknown::unknown() {
 
                             xc->setMiscReg(status_idx, status);
 
-                        }}, IsSerializeAfter, IsNonSpeculative, IsReturn);
+                        }}, IsSerializeAfter, IsNonSpeculative, IsSquashAfter, IsReturn);
                         0x5: wfi({{
                             MISA misa = xc->readMiscReg(MISCREG_ISA);
                             STATUS status = xc->readMiscReg(MISCREG_STATUS);
@@ -6375,7 +6368,7 @@ decode QUADRANT default Unknown::unknown() {
                             // TODO: is rvSext mandated by the spec?
                             NPC = rvSext(xc->readMiscReg(MISCREG_MEPC));
                         }
-                    }}, IsSerializeAfter, IsNonSpeculative, IsReturn);
+                    }}, IsSerializeAfter, IsNonSpeculative, IsSquashAfter, IsReturn);
                     0x38: mnret({{
                         auto isa = dynamic_cast<RiscvISA::ISA*>(
                             xc->tcBase()->getIsaPtr());
@@ -6402,7 +6395,7 @@ decode QUADRANT default Unknown::unknown() {
                             xc->setMiscReg(MISCREG_STATUS, status);
                             NPC = rvSext(xc->readMiscReg(MISCREG_MNEPC));
                         }
-                    }}, IsSerializeAfter, IsNonSpeculative, IsReturn);
+                    }}, IsSerializeAfter, IsNonSpeculative, IsSquashAfter, IsReturn);
 
                     0x31: decode FUNCT3 {
                         0x0: hfence_gvma({{

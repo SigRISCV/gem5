@@ -324,6 +324,19 @@ class Rename
      */
     std::list<RenameHistory> historyBuffer[MaxThreads];
 
+    /** Speculative CrypDom Shadow-RAT freeze state per thread. */
+    struct CrypDomFreezeHistory
+    {
+        InstSeqNum instSeqNum;
+        bool prevFrozen;
+        Addr prevExitPc;
+    };
+    std::list<CrypDomFreezeHistory> cdFreezeHist[MaxThreads];
+    bool cdSpecUser[MaxThreads];
+    bool cdSpecFrozen[MaxThreads];
+    Addr cdSpecExitPc[MaxThreads];
+    bool cdSpecNeedsResync[MaxThreads];
+
     /** Pointer to CPU. */
     CPU *cpu;
 

@@ -196,6 +196,11 @@ class ExecContext
     /** Returns a pointer to the ThreadContext. */
     virtual ThreadContext *tcBase() const = 0;
 
+    /** CrypDom effective user-mode active state (PRV_U && CDCSR.EN). */
+    virtual bool crypdomEffectiveEn() const { return false; }
+    /** CrypDom exit-target check (PRV_U && !CDCSR.EN && target == CD_EXIT_PC). */
+    virtual bool crypdomIsExitTarget(Addr target) const { return false; }
+
     /**
      * @{
      * @name ARM-Specific Interfaces

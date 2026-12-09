@@ -103,7 +103,7 @@ LSQUnit::recvTimingResp(PacketPtr pkt)
 Cycles
 LSQUnit::crypdomDecryptDelay(const DynInstPtr &inst)
 {
-    if (!inst->staticInst->isCrypDomLoad())
+    if (!inst->staticInst->crypdomLoadNeedsDecrypt(inst.get()))
         return Cycles(0);
     Cycles dec_lat =
         cpu->tcBase(lsqID)->getIsaPtr()->crypdomDecLatency();

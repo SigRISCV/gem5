@@ -106,6 +106,10 @@ Rename::Rename(CPU *_cpu, const BaseO3CPUParams &params)
         stalls[tid] = {false, false};
         serializeInst[tid] = nullptr;
         serializeOnNextInst[tid] = false;
+        cdSpecUser[tid] = false;
+        cdSpecFrozen[tid] = false;
+        cdSpecExitPc[tid] = 0;
+        cdSpecNeedsResync[tid] = true;
     }
 }
 
@@ -263,6 +267,11 @@ Rename::clearStates(ThreadID tid)
     storesInProgress[tid] = 0;
 
     serializeOnNextInst[tid] = false;
+    cdFreezeHist[tid].clear();
+    cdSpecUser[tid] = false;
+    cdSpecFrozen[tid] = false;
+    cdSpecExitPc[tid] = 0;
+    cdSpecNeedsResync[tid] = true;
 
     // Clear out any of this thread's instructions being sent to IEW.
     for (int i = -cpu->renameQueue.getPast();
@@ -309,6 +318,11 @@ Rename::resetStage()
         storesInProgress[tid] = 0;
 
         serializeOnNextInst[tid] = false;
+        cdFreezeHist[tid].clear();
+        cdSpecUser[tid] = false;
+        cdSpecFrozen[tid] = false;
+        cdSpecExitPc[tid] = 0;
+        cdSpecNeedsResync[tid] = true;
     }
 }
 
@@ -615,6 +629,7 @@ Rename::renameInsts(ThreadID tid)
         if (emptyROB[tid] && instsInProgress[tid] == 0) {
             // ROB already empty; no need to serialize.
             serializeOnNextInst[tid] = false;
+            cdSpecNeedsResync[tid] = true;
         } else if (!insts_to_rename.empty()) {
             insts_to_rename.front()->setSerializeBefore();
         }
@@ -741,9 +756,46 @@ Rename::renameInsts(ThreadID tid)
             serializeAfter(insts_to_rename, tid);
         }
 
+        auto *cd_isa = inst->tcBase()->getIsaPtr();
+        bool cur_user = cd_isa->crypdomIsUserMode();
+        if (!cur_user) {
+            cdFreezeHist[tid].clear();
+            cdSpecUser[tid] = false;
+            cdSpecFrozen[tid] = false;
+            cdSpecExitPc[tid] = 0;
+            cdSpecNeedsResync[tid] = true;
+        } else if (!cdSpecUser[tid] ||
+                   (cdSpecNeedsResync[tid] && cdFreezeHist[tid].empty())) {
+            cdSpecUser[tid] = true;
+            cdSpecFrozen[tid] =
+                cd_isa->crypdomSpecFrozenFromCsr(cdSpecExitPc[tid]);
+            cdSpecNeedsResync[tid] = false;
+        }
+
+        if (cdSpecUser[tid] && cdSpecFrozen[tid] && cdSpecExitPc[tid] != 0 &&
+            inst->pcState().instAddr() == cdSpecExitPc[tid]) {
+            cdFreezeHist[tid].push_front(
+                {inst->seqNum, cdSpecFrozen[tid], cdSpecExitPc[tid]});
+            cdSpecFrozen[tid] = false;
+            cdSpecExitPc[tid] = 0;
+        }
+
+        inst->cdSpecFrozenBefore = cdSpecFrozen[tid];
+        inst->cdSpecExitPcBefore = cdSpecExitPc[tid];
+        inst->cdSpecActive = cdSpecUser[tid] && !cdSpecFrozen[tid];
+
         renameSrcRegs(inst, inst->threadNumber);
 
         renameDestRegs(inst, inst->threadNumber);
+
+        if (inst->staticInst->isCrypDomSwitchs() &&
+            inst->staticInst->srcRegIdx(1).is(InvalidRegClass) &&
+            inst->cdSpecActive) {
+            cdFreezeHist[tid].push_front(
+                {inst->seqNum, cdSpecFrozen[tid], cdSpecExitPc[tid]});
+            cdSpecFrozen[tid] = true;
+            cdSpecExitPc[tid] = inst->pcState().instAddr() + 4;
+        }
 
         if (inst->isAtomic() || inst->isStore()) {
             storesInProgress[tid]++;
@@ -939,6 +991,16 @@ Rename::doSquash(const InstSeqNum &squashed_seq_num, ThreadID tid)
     // but the ROB may still be squashing instructions.
     // Go through the most recent instructions, undoing the mappings
     // they did and freeing up the registers.
+    while (!cdFreezeHist[tid].empty() &&
+           cdFreezeHist[tid].front().instSeqNum > squashed_seq_num) {
+        cdSpecFrozen[tid] = cdFreezeHist[tid].front().prevFrozen;
+        cdSpecExitPc[tid] = cdFreezeHist[tid].front().prevExitPc;
+        cdFreezeHist[tid].pop_front();
+    }
+    if (cdFreezeHist[tid].empty()) {
+        cdSpecNeedsResync[tid] = true;
+    }
+
     while (!historyBuffer[tid].empty() &&
            hb_it->instSeqNum > squashed_seq_num) {
         assert(hb_it != historyBuffer[tid].end());
@@ -1013,6 +1075,11 @@ Rename::removeFromHistory(InstSeqNum inst_seq_num, ThreadID tid)
     // number. Some or even all of the committed instructions may not have
     // rename histories if they did not have destination registers that were
     // renamed.
+    while (!cdFreezeHist[tid].empty() &&
+           cdFreezeHist[tid].back().instSeqNum <= inst_seq_num) {
+        cdFreezeHist[tid].pop_back();
+    }
+
     while (!historyBuffer[tid].empty() &&
            hb_it != historyBuffer[tid].end() &&
            hb_it->instSeqNum <= inst_seq_num) {
@@ -1055,7 +1122,10 @@ Rename::renameSrcRegs(const DynInstPtr &inst, ThreadID tid)
     // operands, and redirect them to the right physical register.
     for (int src_idx = 0; src_idx < num_src_regs; src_idx++) {
         const RegId& src_reg = inst->srcRegIdx(src_idx);
-        const RegId flat_reg = src_reg.flatten(*isa);
+        RegId flat_reg = src_reg.flatten(*isa);
+        if (!inst->cdSpecActive && flat_reg.is(CCRegClass)) {
+            flat_reg = RegId();
+        }
         PhysRegIdPtr renamed_reg;
 
         renamed_reg = map->lookup(flat_reg);
@@ -1130,6 +1200,9 @@ Rename::renameDestRegs(const DynInstPtr &inst, ThreadID tid)
         UnifiedRenameMap::RenameInfo rename_result;
 
         RegId flat_dest_regid = dest_reg.flatten(*isa);
+        if (!inst->cdSpecActive && flat_dest_regid.is(CCRegClass)) {
+            flat_dest_regid = RegId();
+        }
         flat_dest_regid.setNumPinnedWrites(dest_reg.getNumPinnedWrites());
 
         rename_result = map->rename(flat_dest_regid);
@@ -1423,6 +1496,7 @@ Rename::checkSignalsAndUpdate(ThreadID tid)
         DynInstPtr serial_inst = serializeInst[tid];
 
         renameStatus[tid] = Unblocking;
+        cdSpecNeedsResync[tid] = true;
 
         unblock(tid);
 

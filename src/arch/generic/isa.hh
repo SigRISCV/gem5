@@ -95,6 +95,17 @@ class BaseISA : public SimObject
 
     virtual Cycles crypdomDecLatency() const { return Cycles(0); }
     virtual Cycles crypdomEncLatency() const { return Cycles(0); }
+    virtual bool crypdomIsUserMode() const { return false; }
+    virtual bool crypdomSpecEnFromCsr() const { return false; }
+    virtual bool crypdomSpecFrozenFromCsr(Addr &exit_pc) const
+    {
+        exit_pc = 0;
+        return false;
+    }
+    virtual bool crypdomIsExitTargetFromCsr(Addr target_pc) const
+    {
+        return false;
+    }
 
     // Locked memory handling functions.
     virtual void handleLockedRead(const RequestPtr &req) {}

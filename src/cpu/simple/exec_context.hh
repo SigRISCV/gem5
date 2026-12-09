@@ -220,11 +220,25 @@ class SimpleExecContext : public ExecContext
         return thread->getWritableReg(reg);
     }
 
+    bool
+    crypdomEffectiveEn() const override
+    {
+        return thread->getIsaPtr()->crypdomSpecEnFromCsr();
+    }
+
+    bool
+    crypdomIsExitTarget(Addr target) const override
+    {
+        return thread->getIsaPtr()->crypdomIsExitTargetFromCsr(target);
+    }
+
     void
     setRegOperand(const StaticInst *si, int idx, RegVal val) override
     {
         const RegId &reg = si->destRegIdx(idx);
         if (reg.is(InvalidRegClass))
+            return;
+        if (reg.is(CCRegClass) && !crypdomEffectiveEn())
             return;
         (*execContextStats.numRegWrites[reg.classValue()])++;
         thread->setReg(reg, val);

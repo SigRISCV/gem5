@@ -1092,9 +1092,12 @@ ISA::unserialize(CheckpointIn &cp)
 void
 ISA::syncCrypDomActiveState()
 {
+    // Sync CCReg[1..31] <-> MISCREG_CD_GPR_SR[1..31] ONLY on privilege
+    // transitions (PRV_U <-> PRV_S/M). Within PRV_U, user-mode CDCSR.EN
+    // freeze/unfreeze (SWITCHS / CD_EXIT_PC return) freezes CCReg writes in
+    // place via ExecContext/Rename Write-Enable gating (0-cycle, O3-safe).
     bool want_active = _enableCrypDom &&
-                       (miscRegFile[MISCREG_PRV] == PRV_U) &&
-                       ((miscRegFile[MISCREG_CDCSR] & CRYPDOM_CDCSR_EN) != 0);
+                       (miscRegFile[MISCREG_PRV] == PRV_U);
     if (want_active == _cdActive)
         return;
     if (!want_active && _cdActive) {
