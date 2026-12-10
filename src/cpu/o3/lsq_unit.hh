@@ -47,6 +47,7 @@
 #include <map>
 #include <memory>
 #include <queue>
+#include <unordered_map>
 
 #include "arch/generic/debugfaults.hh"
 #include "arch/generic/vec_reg.hh"
@@ -463,11 +464,25 @@ class LSQUnit
     /** The LSQUnit thread id. */
     ThreadID lsqID;
 
+    /** Rename-managed vmap buffer keyed by Ureg0 renamed PhysReg flatIndex.
+     *  Each in-flight calleerestore macro-op owns a distinct renamed Ureg0
+     *  physical register, preventing multi-macro-op or squash collisions. */
+    struct CrypDomVmapEntry
+    {
+        InstSeqNum seqNum = 0;
+        uint64_t vmap = 0;
+        Cycles readyCycle = Cycles(0);
+    };
+
     /** Next issue cycle for pipelined CrypDom QARMAv2-64 decryption unit. */
     Cycles crypdomDecryptNextIssueCycle = Cycles(0);
+    std::unordered_map<RegIndex, CrypDomVmapEntry> crypdomVmapBuf;
 
     Cycles crypdomDecryptDelay(const DynInstPtr &inst);
+    Cycles crypdomScheduleQarma(const DynInstPtr &inst);
     bool crypdomVmapReady(const DynInstPtr &inst) const;
+    void crypdomScheduleLoadWriteback(const DynInstPtr &inst, PacketPtr pkt,
+                                      bool own_pkt, bool is_forward);
   public:
     /** The store queue. */
     StoreQueue storeQueue;

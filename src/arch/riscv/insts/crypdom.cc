@@ -335,13 +335,38 @@ class CdVmapLoadMicro : public RiscvMicroInst
     }
 
     bool isCrypDomLoad() const override { return true; }
+    bool isCrypDomVmapLoad() const override { return true; }
     bool crypdomLoadNeedsDecrypt(ExecContext *xc) const override
     {
-        return false;
+        return true;
     }
     bool crypdomLoadNeedsDecryptTC(ThreadContext *tc) const override
     {
-        return false;
+        return true;
+    }
+    bool crypdomPreviewVmap(ThreadContext *tc, RegVal base_sr, Addr ea0,
+                            uint64_t ct, uint64_t &vmap_out) const override
+    {
+        auto *isa = static_cast<ISA *>(tc->getIsaPtr());
+        if (!isa || !isa->enableCrypDom())
+            return false;
+        uint64_t kh = 0, kl = 0;
+        uint32_t oid = 0;
+        if (tc->readMiscRegNoEffect(MISCREG_PRV) == PRV_U) {
+            uint32_t base_oid =
+                static_cast<uint32_t>(base_sr & CRYPDOM_SR_OID_MASK);
+            if ((base_sr & CRYPDOM_SR_VALID) == 0 || base_oid == 0)
+                return false;
+            oid = base_oid;
+            kl = tc->readMiscRegNoEffect(MISCREG_SKEYL);
+            kh = tc->readMiscRegNoEffect(MISCREG_SKEYH);
+        } else {
+            oid = 0;
+            kl = tc->readMiscRegNoEffect(MISCREG_MKEYL);
+            kh = tc->readMiscRegNoEffect(MISCREG_MKEYH);
+        }
+        vmap_out = isa->crypdomDec(ct, 0, oid, CRYPDOM_FID_CS, ea0, kh, kl);
+        return true;
     }
 
     Fault
@@ -464,6 +489,7 @@ class CdCsRestoreRegMicro : public RiscvMicroInst
 
     bool isCrypDomLoad() const override { return true; }
     bool isCrypDomRestoreReg() const override { return true; }
+    int crypdomRestoreRegBit() const override { return static_cast<int>(_k); }
     bool
     crypdomLoadNeedsDecrypt(ExecContext *xc) const override
     {

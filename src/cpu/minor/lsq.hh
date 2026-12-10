@@ -170,6 +170,8 @@ class LSQ : public Named
         bool crypdomLoadPath = false;
         bool crypdomStorePath = false;
         bool crypdomResponsePrepared = false;
+        bool crypdomNeedsTempVmap = false;
+        bool inCrypDomDecryptPipe = false;
         Cycles crypdomReadyCycle = Cycles(0);
 
         enum LSQRequestState
@@ -627,11 +629,36 @@ class LSQ : public Named
     /** Address Mask for a cache block (e.g. ~(cache_block_size-1)) */
     Addr cacheBlockMask;
 
+    /** Purely microarchitectural QARMA-tail temp_vmap latch (per thread).
+     *  Tagged by streamSeqNum + macroPC; never modifies architectural CSRs,
+     *  automatically invalidated on any squash/exception/interrupt. */
+    struct CrypDomTempVmap
+    {
+        bool valid = false;
+        InstSeqNum streamSeqNum = 0;
+        Addr macroPC = 0;
+        uint64_t vmap = 0;
+        Cycles readyCycle = Cycles(0);
+    };
+
     /** Per-thread next issue cycle for pipelined CrypDom QARMAv2-64 units */
     std::vector<Cycles> crypdomDecryptNextIssueCycle;
     std::vector<Cycles> crypdomEncryptNextIssueCycle;
+    std::vector<CrypDomTempVmap> crypdomTempVmap;
+
+    unsigned transfersL1DLimit = 2;
+    unsigned numCrypDomDecryptingInTransfers = 0;
+
+    bool hasTransfersSpaceForNext() const
+    {
+        unsigned active_l1d =
+            transfers.occupiedSpace() - numCrypDomDecryptingInTransfers;
+        return active_l1d < transfersL1DLimit &&
+               transfers.unreservedRemainingSpace() != 0;
+    }
 
     void prepareCrypDomLoadResponse(LSQRequestPtr request);
+    bool crypdomTempVmapReadyFor(const LSQRequestPtr &request) const;
 
   protected:
     /** Try and issue a memory access for a translated request at the

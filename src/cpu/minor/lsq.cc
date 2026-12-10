@@ -896,6 +896,11 @@ LSQ::StoreBuffer::step()
             if (request->isBarrier() && request->isComplete()) {
                 /* Give up at barriers */
                 issued = false;
+            } else if (request->crypdomStorePath &&
+                       request->crypdomReadyCycle > lsq.cpu.curCycle()) {
+                /* Wait for pipelined QARMAv2-64 store encryption to complete
+                 * inside the store buffer before draining to L1D. */
+                issued = false;
             } else if (!(request->state == LSQRequest::StoreBufferIssuing &&
                 request->sentAllPackets()))
             {
@@ -989,7 +994,7 @@ LSQ::tryToSendToTransfers(LSQRequestPtr request)
         return;
     }
 
-    if (transfers.unreservedRemainingSpace() == 0) {
+    if (!hasTransfersSpaceForNext()) {
         DPRINTF(MinorMem, "No space to insert request into transfers"
             " queue\n");
         return;
@@ -1047,16 +1052,18 @@ LSQ::tryToSendToTransfers(LSQRequestPtr request)
             return;
         }
     } else {
-        /* If store encryption latency > 0, hold until QARMAv2-64 completes */
-        if (request->crypdomStorePath &&
-            request->crypdomReadyCycle > cpu.curCycle()) {
-            return;
-        }
-        /* Store.  Can it be sent to the store buffer? */
+        /* Store.  Can it be sent to the store buffer?
+         * Bufferable CrypDom stores enter StoreBuffer immediately and overlap
+         * QARMAv2-64 encryption in StoreBuffer::step() without stalling
+         * subsequent loads/stores at the head of LSQ::requests. */
         if (bufferable && !request->request->isLocalAccess()) {
             request->setState(LSQRequest::StoreToStoreBuffer);
             moveFromRequestsToTransfers(request);
             DPRINTF(MinorMem, "Moving store into transfers queue\n");
+            return;
+        }
+        if (request->crypdomStorePath &&
+            request->crypdomReadyCycle > cpu.curCycle()) {
             return;
         }
     }
@@ -1435,7 +1442,7 @@ LSQ::LSQ(std::string name_, std::string dcache_port_name_,
     inMemorySystemLimit(in_memory_system_limit),
     lineWidth((line_width == 0 ? cpu.cacheLineSize() : line_width)),
     requests(name_ + ".requests", "addr", requests_queue_size),
-    transfers(name_ + ".transfers", "addr", transfers_queue_size),
+    transfers(name_ + ".transfers", "addr", transfers_queue_size + 4),
     storeBuffer(name_ + ".storeBuffer",
         *this, store_buffer_size, store_buffer_cycle_store_limit),
     numAccessesInMemorySystem(0),
@@ -1445,7 +1452,10 @@ LSQ::LSQ(std::string name_, std::string dcache_port_name_,
     retryRequest(NULL),
     cacheBlockMask(~(cpu_.cacheLineSize() - 1)),
     crypdomDecryptNextIssueCycle(cpu.numThreads, Cycles(0)),
-    crypdomEncryptNextIssueCycle(cpu.numThreads, Cycles(0))
+    crypdomEncryptNextIssueCycle(cpu.numThreads, Cycles(0)),
+    crypdomTempVmap(cpu.numThreads),
+    transfersL1DLimit(transfers_queue_size),
+    numCrypDomDecryptingInTransfers(0)
 {
     if (in_memory_system_limit < 1) {
         fatal("%s: executeMaxAccessesInMemory must be >= 1 (%d)\n", name_,
@@ -1505,6 +1515,19 @@ LSQ::step()
     storeBuffer.step();
 }
 
+bool
+LSQ::crypdomTempVmapReadyFor(const LSQRequestPtr &request) const
+{
+    if (!request->crypdomNeedsTempVmap)
+        return true;
+    ThreadID tid = request->inst->id.threadId;
+    const auto &tv = crypdomTempVmap[tid];
+    return tv.valid &&
+           tv.streamSeqNum == request->inst->id.streamSeqNum &&
+           tv.macroPC == request->inst->pc->instAddr() &&
+           tv.readyCycle <= cpu.curCycle();
+}
+
 void
 LSQ::prepareCrypDomLoadResponse(LSQRequestPtr request)
 {
@@ -1517,16 +1540,91 @@ LSQ::prepareCrypDomLoadResponse(LSQRequestPtr request)
     }
     ThreadID tid = request->inst->id.threadId;
     ThreadContext *cd_tc = cpu.threads[tid]->getTC();
-    if (!request->inst->staticInst->crypdomLoadNeedsDecryptTC(cd_tc)) {
+    const auto &si = request->inst->staticInst;
+    Cycles dec_lat = cd_tc->getIsaPtr()->crypdomDecLatency();
+    Cycles now = cpu.curCycle();
+
+    auto scheduleQarma = [&]() -> Cycles {
+        if (dec_lat == Cycles(0))
+            return now;
+        Cycles start_cycle = std::max(now, crypdomDecryptNextIssueCycle[tid]);
+        Cycles ready_cycle = start_cycle + dec_lat;
+        crypdomDecryptNextIssueCycle[tid] = start_cycle + Cycles(1);
+        return ready_cycle;
+    };
+
+    if (si->isCrypDomVmapLoad()) {
+        Cycles ready = scheduleQarma();
+        request->crypdomReadyCycle = ready;
+        uint64_t ct = 0;
+        if (request->packet && request->packet->getSize() >= sizeof(ct)) {
+            std::memcpy(&ct, request->packet->getConstPtr<uint8_t>(),
+                        sizeof(ct));
+        }
+        RegVal base_sr =
+            !si->srcRegIdx(1).is(InvalidRegClass) ? cd_tc->getReg(si->srcRegIdx(1)) : 0;
+        uint64_t vmap_val = 0;
+        if (si->crypdomPreviewVmap(cd_tc, base_sr,
+                                    request->request->getVaddr(), ct,
+                                    vmap_val)) {
+            crypdomTempVmap[tid] = {
+                true, request->inst->id.streamSeqNum,
+                request->inst->pc->instAddr(), vmap_val, ready};
+        } else {
+            crypdomTempVmap[tid].valid = false;
+        }
+        if (request->crypdomReadyCycle > now && !request->inCrypDomDecryptPipe) {
+            request->inCrypDomDecryptPipe = true;
+            numCrypDomDecryptingInTransfers++;
+        }
+        return;
+    }
+
+    if (si->isCrypDomRestoreReg()) {
+        int bit = si->crypdomRestoreRegBit();
+        const auto &tv = crypdomTempVmap[tid];
+        bool match = tv.valid &&
+                     tv.streamSeqNum == request->inst->id.streamSeqNum &&
+                     tv.macroPC == request->inst->pc->instAddr();
+        if (match && now >= tv.readyCycle) {
+            /* temp_vmap already exited QARMA: bypass QARMA for V==0 regs! */
+            bool need_dec = (bit >= 0) && (((tv.vmap >> bit) & 1ULL) != 0);
+            if (!need_dec) {
+                request->crypdomLoadPath = false;
+                return;
+            }
+            request->crypdomReadyCycle = scheduleQarma();
+        } else if (match) {
+            /* temp_vmap is currently in QARMA: speculatively enter QARMA now
+             * and select decrypted vs raw bypass at QARMA tail MUX! */
+            Cycles qarma_ready = scheduleQarma();
+            bool need_dec = (bit >= 0) && (((tv.vmap >> bit) & 1ULL) != 0);
+            request->crypdomReadyCycle =
+                need_dec ? std::max(qarma_ready, tv.readyCycle) : tv.readyCycle;
+        } else {
+            /* Cross-line L1D miss on vmap: speculatively enter QARMA now and
+             * gate writeback at QARMA tail until temp_vmap arrives. */
+            request->crypdomReadyCycle = scheduleQarma();
+            request->crypdomNeedsTempVmap = true;
+        }
+        if ((request->crypdomReadyCycle > now || request->crypdomNeedsTempVmap) &&
+            !request->inCrypDomDecryptPipe) {
+            request->inCrypDomDecryptPipe = true;
+            numCrypDomDecryptingInTransfers++;
+        }
+        return;
+    }
+
+    if (!si->crypdomLoadNeedsDecryptTC(cd_tc)) {
         request->crypdomLoadPath = false;
         return;
     }
-    Cycles dec_lat = cd_tc->getIsaPtr()->crypdomDecLatency();
     if (dec_lat > Cycles(0)) {
-        Cycles start_cycle =
-            std::max(cpu.curCycle(), crypdomDecryptNextIssueCycle[tid]);
-        request->crypdomReadyCycle = start_cycle + dec_lat;
-        crypdomDecryptNextIssueCycle[tid] = start_cycle + Cycles(1);
+        request->crypdomReadyCycle = scheduleQarma();
+        if (request->crypdomReadyCycle > now && !request->inCrypDomDecryptPipe) {
+            request->inCrypDomDecryptPipe = true;
+            numCrypDomDecryptingInTransfers++;
+        }
     }
 }
 
@@ -1546,7 +1644,8 @@ LSQ::findResponse(MinorDynInstPtr inst)
             }
             bool complete = request->isComplete() &&
                 !(request->crypdomLoadPath &&
-                  request->crypdomReadyCycle > cpu.curCycle());
+                  (request->crypdomReadyCycle > cpu.curCycle() ||
+                   !crypdomTempVmapReadyFor(request)));
             bool can_store = storeBuffer.canInsert();
             bool to_store_buffer = request->state ==
                 LSQRequest::StoreToStoreBuffer;
@@ -1576,6 +1675,12 @@ LSQ::popResponse(LSQ::LSQRequestPtr response)
     assert(!transfers.empty() && transfers.front() == response);
 
     transfers.pop();
+
+    if (response->inCrypDomDecryptPipe) {
+        assert(numCrypDomDecryptingInTransfers > 0);
+        numCrypDomDecryptingInTransfers--;
+        response->inCrypDomDecryptPipe = false;
+    }
 
     if (!response->isLoad)
         numStoresInTransfers--;
@@ -1620,7 +1725,7 @@ LSQ::needsToTick()
     if (canSendToMemorySystem()) {
         bool have_translated_requests = !requests.empty() &&
             requests.front()->state != LSQRequest::InTranslation &&
-            transfers.unreservedRemainingSpace() != 0;
+            hasTransfersSpaceForNext();
 
         ret = have_translated_requests ||
             storeBuffer.numUnissuedStores() != 0;
@@ -1628,7 +1733,8 @@ LSQ::needsToTick()
 
     if (!ret && !transfers.empty() &&
         transfers.front()->crypdomLoadPath &&
-        transfers.front()->crypdomReadyCycle > cpu.curCycle()) {
+        (transfers.front()->crypdomReadyCycle > cpu.curCycle() ||
+         !crypdomTempVmapReadyFor(transfers.front()))) {
         ret = true;
     }
     if (!ret && !requests.empty() &&

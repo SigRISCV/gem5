@@ -76,17 +76,13 @@ LSQUnit::WritebackEvent::process()
     assert(!lsqPtr->cpu->switchedOut());
 
     if (cdVmapWait && !inst->isSquashed()) {
+        /* Speculative QARMA decryption has already completed; at the QARMA
+         * tail MUX we only wait for the renamed vmap register to become ready
+         * (zero double-decryption bubble). */
         if (!lsqPtr->crypdomVmapReady(inst)) {
             WritebackEvent *next =
                 new WritebackEvent(inst, pkt, lsqPtr, true, true);
             lsqPtr->cpu->schedule(next, lsqPtr->cpu->clockEdge(Cycles(1)));
-            return;
-        }
-        Cycles cd_delay = lsqPtr->crypdomDecryptDelay(inst);
-        if (cd_delay > Cycles(0)) {
-            WritebackEvent *next =
-                new WritebackEvent(inst, pkt, lsqPtr, false, true);
-            lsqPtr->cpu->schedule(next, lsqPtr->cpu->clockEdge(cd_delay));
             return;
         }
     }
@@ -126,10 +122,8 @@ LSQUnit::crypdomVmapReady(const DynInstPtr &inst) const
 }
 
 Cycles
-LSQUnit::crypdomDecryptDelay(const DynInstPtr &inst)
+LSQUnit::crypdomScheduleQarma(const DynInstPtr &inst)
 {
-    if (!inst->staticInst->crypdomLoadNeedsDecrypt(inst.get()))
-        return Cycles(0);
     Cycles dec_lat =
         cpu->tcBase(lsqID)->getIsaPtr()->crypdomDecLatency();
     if (dec_lat == Cycles(0))
@@ -139,6 +133,129 @@ LSQUnit::crypdomDecryptDelay(const DynInstPtr &inst)
     Cycles ready_cycle = start_cycle + dec_lat;
     crypdomDecryptNextIssueCycle = start_cycle + Cycles(1);
     return ready_cycle - now;
+}
+
+Cycles
+LSQUnit::crypdomDecryptDelay(const DynInstPtr &inst)
+{
+    if (!inst->staticInst->crypdomLoadNeedsDecrypt(inst.get()))
+        return Cycles(0);
+    return crypdomScheduleQarma(inst);
+}
+
+void
+LSQUnit::crypdomScheduleLoadWriteback(const DynInstPtr &inst, PacketPtr pkt,
+                                      bool own_pkt, bool is_forward)
+{
+    auto makeOwnedPkt = [&]() -> PacketPtr {
+        if (own_pkt)
+            return pkt;
+        PacketPtr wb_pkt = new Packet(pkt->req, MemCmd::ReadResp);
+        wb_pkt->allocate();
+        std::memcpy(wb_pkt->getPtr<uint8_t>(), pkt->getConstPtr<uint8_t>(),
+                    pkt->getSize());
+        return wb_pkt;
+    };
+
+    const auto &si = inst->staticInst;
+    Cycles now = cpu->curCycle();
+
+    if (si->isCrypDomVmapLoad()) {
+        Cycles cd_delay = crypdomScheduleQarma(inst);
+        Cycles ready = now + cd_delay;
+        uint64_t ct = 0;
+        if (pkt && pkt->getSize() >= sizeof(ct)) {
+            std::memcpy(&ct, pkt->getConstPtr<uint8_t>(), sizeof(ct));
+        }
+        RegVal base_sr = !si->srcRegIdx(1).is(InvalidRegClass)
+                             ? cpu->getReg(inst->renamedSrcIdx(1), lsqID)
+                             : 0;
+        uint64_t vmap_val = 0;
+        RegIndex dest_flat = inst->renamedDestIdx(0)->flatIndex();
+        if (si->crypdomPreviewVmap(cpu->tcBase(lsqID), base_sr,
+                                   pkt->req->getVaddr(), ct, vmap_val)) {
+            crypdomVmapBuf[dest_flat] = {inst->seqNum, vmap_val, ready};
+        } else {
+            crypdomVmapBuf.erase(dest_flat);
+        }
+        if (cd_delay > Cycles(0)) {
+            WritebackEvent *wb =
+                new WritebackEvent(inst, makeOwnedPkt(), this, false);
+            cpu->schedule(wb, cpu->clockEdge(cd_delay));
+        } else if (is_forward) {
+            WritebackEvent *wb =
+                new WritebackEvent(inst, makeOwnedPkt(), this, false);
+            cpu->schedule(wb, curTick());
+        } else {
+            writeback(inst, pkt);
+        }
+        return;
+    }
+
+    if (si->isCrypDomRestoreReg()) {
+        PhysRegIdPtr p_vmap = inst->renamedSrcIdx(1);
+        int bit = si->crypdomRestoreRegBit();
+        if (cpu->isPhysRegReady(p_vmap)) {
+            /* Renamed vmap is already ready in PRF: bypass QARMA if V==0! */
+            uint64_t vmap = cpu->getReg(p_vmap, lsqID);
+            bool need_dec = (bit >= 0) && (((vmap >> bit) & 1ULL) != 0);
+            Cycles cd_delay =
+                need_dec ? crypdomScheduleQarma(inst) : Cycles(0);
+            if (cd_delay > Cycles(0)) {
+                WritebackEvent *wb =
+                    new WritebackEvent(inst, makeOwnedPkt(), this, false);
+                cpu->schedule(wb, cpu->clockEdge(cd_delay));
+            } else if (is_forward) {
+                WritebackEvent *wb =
+                    new WritebackEvent(inst, makeOwnedPkt(), this, false);
+                cpu->schedule(wb, curTick());
+            } else {
+                writeback(inst, pkt);
+            }
+            return;
+        }
+
+        auto it = crypdomVmapBuf.find(p_vmap->flatIndex());
+        if (it != crypdomVmapBuf.end() && it->second.seqNum < inst->seqNum) {
+            /* Producer CdVmapLoadMicro is in-flight in QARMA: speculatively
+             * enter QARMA now and resolve at QARMA tail MUX! */
+            Cycles qarma_ready = now + crypdomScheduleQarma(inst);
+            bool need_dec =
+                (bit >= 0) && (((it->second.vmap >> bit) & 1ULL) != 0);
+            Cycles target = need_dec
+                                ? std::max(qarma_ready, it->second.readyCycle)
+                                : std::max(now, it->second.readyCycle);
+            Cycles delay = (target > now) ? (target - now) : Cycles(0);
+            WritebackEvent *wb =
+                new WritebackEvent(inst, makeOwnedPkt(), this, true);
+            cpu->schedule(wb, delay > Cycles(0) ? cpu->clockEdge(delay)
+                                                : curTick());
+            return;
+        }
+
+        /* Cross-line L1D miss / OoO return before vmap: speculatively enter
+         * QARMA now and gate at QARMA tail until vmap writes back. */
+        Cycles qarma_delay = crypdomScheduleQarma(inst);
+        WritebackEvent *wb =
+            new WritebackEvent(inst, makeOwnedPkt(), this, true);
+        cpu->schedule(wb, qarma_delay > Cycles(0)
+                              ? cpu->clockEdge(qarma_delay)
+                              : cpu->clockEdge(Cycles(1)));
+        return;
+    }
+
+    Cycles cd_delay = crypdomDecryptDelay(inst);
+    if (cd_delay > Cycles(0)) {
+        WritebackEvent *wb =
+            new WritebackEvent(inst, makeOwnedPkt(), this, false);
+        cpu->schedule(wb, cpu->clockEdge(cd_delay));
+    } else if (is_forward) {
+        WritebackEvent *wb =
+            new WritebackEvent(inst, makeOwnedPkt(), this, false);
+        cpu->schedule(wb, curTick());
+    } else {
+        writeback(inst, pkt);
+    }
 }
 
 void
@@ -217,34 +334,8 @@ LSQUnit::completeDataAccess(PacketPtr pkt)
             }
 
             if (inst->isLoad() && !inst->isStore() && !inst->isAtomic()) {
-                if (!crypdomVmapReady(inst)) {
-                    PacketPtr orig_pkt = request->mainPacket();
-                    PacketPtr wb_pkt =
-                        new Packet(orig_pkt->req, MemCmd::ReadResp);
-                    wb_pkt->allocate();
-                    std::memcpy(wb_pkt->getPtr<uint8_t>(),
-                                orig_pkt->getConstPtr<uint8_t>(),
-                                orig_pkt->getSize());
-                    WritebackEvent *wb =
-                        new WritebackEvent(inst, wb_pkt, this, true);
-                    cpu->schedule(wb, cpu->clockEdge(Cycles(1)));
-                } else {
-                    Cycles cd_delay = crypdomDecryptDelay(inst);
-                    if (cd_delay > Cycles(0)) {
-                        PacketPtr orig_pkt = request->mainPacket();
-                        PacketPtr wb_pkt =
-                            new Packet(orig_pkt->req, MemCmd::ReadResp);
-                        wb_pkt->allocate();
-                        std::memcpy(wb_pkt->getPtr<uint8_t>(),
-                                    orig_pkt->getConstPtr<uint8_t>(),
-                                    orig_pkt->getSize());
-                        WritebackEvent *wb =
-                            new WritebackEvent(inst, wb_pkt, this);
-                        cpu->schedule(wb, cpu->clockEdge(cd_delay));
-                    } else {
-                        writeback(inst, request->mainPacket());
-                    }
-                }
+                crypdomScheduleLoadWriteback(inst, request->mainPacket(),
+                                             false, false);
             } else {
                 writeback(inst, request->mainPacket());
             }
@@ -1019,6 +1110,13 @@ LSQUnit::squash(const InstSeqNum &squashed_num)
             "(Loads:%i Stores:%i)\n", squashed_num, loadQueue.size(),
             storeQueue.size());
 
+    for (auto it = crypdomVmapBuf.begin(); it != crypdomVmapBuf.end(); ) {
+        if (it->second.seqNum > squashed_num)
+            it = crypdomVmapBuf.erase(it);
+        else
+            ++it;
+    }
+
     while (loadQueue.size() != 0 &&
             loadQueue.back().instruction()->seqNum > squashed_num) {
         DPRINTF(LSQUnit,"Load Instruction PC %s squashed, "
@@ -1609,21 +1707,8 @@ LSQUnit::read(LSQRequest *request, ssize_t load_idx)
                     load_entry.setRequest(nullptr);
                 }
 
-                if (!crypdomVmapReady(load_inst)) {
-                    WritebackEvent *wb = new WritebackEvent(load_inst, data_pkt,
-                            this, true);
-                    cpu->schedule(wb, cpu->clockEdge(Cycles(1)));
-                } else {
-                    WritebackEvent *wb = new WritebackEvent(load_inst, data_pkt,
-                            this);
-
-                    // 1 cycle load-store forwarding latency plus CrypDom
-                    // pipelined decryption latency if active.
-                    Cycles cd_delay = crypdomDecryptDelay(load_inst);
-                    cpu->schedule(wb, cd_delay > Cycles(0)
-                                          ? cpu->clockEdge(cd_delay)
-                                          : curTick());
-                }
+                crypdomScheduleLoadWriteback(load_inst, data_pkt,
+                                             true, true);
 
                 // Don't need to do anything special for split loads.
                 ++stats.forwLoads;
