@@ -427,7 +427,8 @@ class LSQUnit
       public:
         /** Constructs a writeback event. */
         WritebackEvent(const DynInstPtr &_inst, PacketPtr pkt,
-                LSQUnit *lsq_ptr);
+                LSQUnit *lsq_ptr, bool cd_vmap_wait = false,
+                bool reschedule = false);
 
         /** Processes the writeback event. */
         void process();
@@ -444,6 +445,9 @@ class LSQUnit
 
         /** The pointer to the LSQ unit that issued the store. */
         LSQUnit *lsqPtr;
+
+        /** Waiting for CrypDom CalleeRestore Ureg0 (vmap) to become ready. */
+        bool cdVmapWait = false;
     };
 
   public:
@@ -463,6 +467,7 @@ class LSQUnit
     Cycles crypdomDecryptNextIssueCycle = Cycles(0);
 
     Cycles crypdomDecryptDelay(const DynInstPtr &inst);
+    bool crypdomVmapReady(const DynInstPtr &inst) const;
   public:
     /** The store queue. */
     StoreQueue storeQueue;

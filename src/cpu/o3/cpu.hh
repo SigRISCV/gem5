@@ -463,6 +463,8 @@ class CPU : public BaseCPU
     std::vector<BaseISA *> isa;
 
   public:
+    bool isPhysRegReady(PhysRegIdPtr reg) const { return scoreboard.getReg(reg); }
+
     /** Enum to give each stage a specific index, so when calling
      *  activateStage() or deactivateStage(), they can specify which stage
      *  is being activated/deactivated.

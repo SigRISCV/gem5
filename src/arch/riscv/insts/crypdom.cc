@@ -83,77 +83,6 @@ checkKeyAndOid(ExecContext *xc, ISA *isa, ExtMachInst machInst, RegVal base_sr,
 
 // ---- Micro-ops for CSR-free CalleeSaveMacro ----
 
-class CdVmapPackMicro : public RiscvMicroInst
-{
-  private:
-    RegId _srcRegIdx[6]; // optional Ureg0 + up to 5 SrCsRegs
-    RegId _destRegIdx[1]; // Ureg0
-    unsigned _startK;
-    unsigned _count;
-    bool _hasPrev;
-
-  public:
-    CdVmapPackMicro(ExtMachInst machInst, bool has_ra, unsigned start_k,
-                    unsigned count, bool has_prev)
-        : RiscvMicroInst("cd_vmap_pack", machInst, No_OpClass),
-          _startK(start_k), _count(count), _hasPrev(has_prev)
-    {
-        setRegIdxArrays(
-            reinterpret_cast<RegIdArrayPtr>(
-                &std::remove_pointer_t<decltype(this)>::_srcRegIdx),
-            reinterpret_cast<RegIdArrayPtr>(
-                &std::remove_pointer_t<decltype(this)>::_destRegIdx));
-        unsigned s = 0;
-        if (_hasPrev) {
-            setSrcRegIdx(s++, int_reg::Ureg0);
-        }
-        for (unsigned i = 0; i < _count; ++i) {
-            int r_idx = cdCalleeRegIndex(_startK + i, has_ra);
-            setSrcRegIdx(s++, ccRegOrInvalid(r_idx));
-        }
-        _numSrcRegs = s;
-        setDestRegIdx(0, int_reg::Ureg0);
-        _numDestRegs = 1;
-        _numTypedDestRegs[IntRegClass] = 1;
-        flags[IsInteger] = true;
-    }
-
-    Fault
-    execute(ExecContext *xc, trace::InstRecord *traceData) const override
-    {
-        auto *isa = static_cast<ISA *>(xc->tcBase()->getIsaPtr());
-        if (!isa->enableCrypDom()) {
-            return std::make_shared<IllegalInstFault>("CrypDom disabled",
-                                                      machInst);
-        }
-        bool is_u = (xc->tcBase()->readMiscRegNoEffect(MISCREG_PRV) == PRV_U);
-        if (is_u && !xc->crypdomEffectiveEn()) {
-            return makeCrypDomFault(xc, isa, xc->pcState().instAddr(),
-                                    "calleesave with CDCSR.EN==0");
-        }
-        unsigned s = 0;
-        uint64_t vmap = _hasPrev ? xc->getRegOperand(this, s++) : 0;
-        for (unsigned i = 0; i < _count; ++i) {
-            RegVal sr = xc->getRegOperand(this, s++);
-            if (is_u && (sr & CRYPDOM_SR_VALID)) {
-                if ((sr & CRYPDOM_SR_OID_MASK) == 0) {
-                    return makeCrypDomFault(xc, isa, xc->pcState().instAddr(),
-                                            "calleesave V==1 with OID==0");
-                }
-                vmap |= (1ULL << (_startK + i));
-            }
-        }
-        xc->setRegOperand(this, 0, vmap);
-        return NoFault;
-    }
-
-    std::string
-    generateDisassembly(Addr pc, const loader::SymbolTable *symtab) const override
-    {
-        return csprintf("cd_vmap_pack [%u..%u]", _startK, _startK + _count - 1);
-    }
-};
-
 class CdCsSaveRegMicro : public RiscvMicroInst
 {
   private:
@@ -271,26 +200,31 @@ class CdCsSaveRegMicro : public RiscvMicroInst
 class CdVmapStoreMicro : public RiscvMicroInst
 {
   private:
-    RegId _srcRegIdx[3]; // Rs1, Ureg0, SrRs1
+    RegId _srcRegIdx[15]; // Rs1, SrRs1, SrCsReg[0..n-1]
     int64_t _baseOff;
+    unsigned _nRegs;
     Request::Flags _memAccessFlags;
 
   public:
-    CdVmapStoreMicro(ExtMachInst machInst, int64_t base_off)
+    CdVmapStoreMicro(ExtMachInst machInst, int64_t base_off, bool has_ra,
+                     unsigned n_regs)
         : RiscvMicroInst("cd_vmap_store", machInst, MemWriteOp),
-          _baseOff(base_off), _memAccessFlags(MMU::DoubleWordAlign)
+          _baseOff(base_off), _nRegs(n_regs),
+          _memAccessFlags(MMU::DoubleWordAlign)
     {
         setRegIdxArrays(
             reinterpret_cast<RegIdArrayPtr>(
                 &std::remove_pointer_t<decltype(this)>::_srcRegIdx),
             nullptr);
         setSrcRegIdx(0, intRegOrInvalid(machInst.rs1));
-        setSrcRegIdx(1, int_reg::Ureg0);
-        setSrcRegIdx(2, ccRegOrInvalid(machInst.rs1));
-        _numSrcRegs = 3;
+        setSrcRegIdx(1, ccRegOrInvalid(machInst.rs1));
+        for (unsigned k = 0; k < _nRegs; ++k) {
+            int r_idx = cdCalleeRegIndex(k, has_ra);
+            setSrcRegIdx(2 + k, ccRegOrInvalid(r_idx));
+        }
+        _numSrcRegs = 2 + _nRegs;
         _numDestRegs = 0;
         flags[IsStore] = true;
-        
     }
 
     bool isCrypDomStore() const override { return true; }
@@ -304,8 +238,7 @@ class CdVmapStoreMicro : public RiscvMicroInst
     {
         auto *isa = static_cast<ISA *>(xc->tcBase()->getIsaPtr());
         Addr base = xc->getRegOperand(this, 0);
-        uint64_t vmap = xc->getRegOperand(this, 1);
-        RegVal base_sr = xc->getRegOperand(this, 2);
+        RegVal base_sr = xc->getRegOperand(this, 1);
         ea0 = base + _baseOff;
         if ((ea0 & 7) != 0)
             return std::make_shared<AddressFault>(ea0, STORE_ADDR_MISALIGNED);
@@ -315,6 +248,18 @@ class CdVmapStoreMicro : public RiscvMicroInst
                                  base_oid);
         if (f != NoFault)
             return f;
+        bool is_u = (xc->tcBase()->readMiscRegNoEffect(MISCREG_PRV) == PRV_U);
+        uint64_t vmap = 0;
+        for (unsigned k = 0; k < _nRegs; ++k) {
+            RegVal sr = xc->getRegOperand(this, 2 + k);
+            if (is_u && (sr & CRYPDOM_SR_VALID)) {
+                if ((sr & CRYPDOM_SR_OID_MASK) == 0) {
+                    return makeCrypDomFault(xc, isa, ea0,
+                                            "calleesave V==1 with OID==0");
+                }
+                vmap |= (1ULL << k);
+            }
+        }
         ct = isa->crypdomEnc(vmap, 0, base_oid, CRYPDOM_FID_CS, ea0, kh, kl);
         return NoFault;
     }
@@ -518,6 +463,7 @@ class CdCsRestoreRegMicro : public RiscvMicroInst
     }
 
     bool isCrypDomLoad() const override { return true; }
+    bool isCrypDomRestoreReg() const override { return true; }
     bool
     crypdomLoadNeedsDecrypt(ExecContext *xc) const override
     {
@@ -1162,14 +1108,6 @@ CrypDomCalleeSaveMacro::CrypDomCalleeSaveMacro(ExtMachInst machInst)
     unsigned s_count = _seq & 0xFu;
     unsigned n = static_cast<unsigned>(has_ra) + s_count;
 
-    // Pack V-bitmap into renamed Ureg0 in chunks of <= 5 source CCRegs
-    for (unsigned start = 0; start < n; start += 5) {
-        unsigned cnt = (n - start > 5) ? 5 : (n - start);
-        StaticInstPtr u =
-            new CdVmapPackMicro(machInst, has_ra, start, cnt, start > 0);
-        u->setDelayedCommit();
-        microops.emplace_back(u);
-    }
     // Store each callee-saved register (k = 0..n-1)
     for (unsigned k = 0; k < n; ++k) {
         int r_idx = cdCalleeRegIndex(k, has_ra);
@@ -1178,8 +1116,8 @@ CrypDomCalleeSaveMacro::CrypDomCalleeSaveMacro(ExtMachInst machInst)
         u->setDelayedCommit();
         microops.emplace_back(u);
     }
-    // Store encrypted V-bitmap from Ureg0 at ea0
-    StaticInstPtr u_map = new CdVmapStoreMicro(machInst, _off);
+    // Pack V-bitmap directly from hardware 1-bit V wires and store at ea0
+    StaticInstPtr u_map = new CdVmapStoreMicro(machInst, _off, has_ra, n);
     u_map->setDelayedCommit();
     microops.emplace_back(u_map);
 

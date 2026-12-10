@@ -241,6 +241,13 @@ Scoreboard::canInstIssue(MinorDynInstPtr inst,
     while (src_index < num_srcs && /* More registers */
         ret /* Still possible */)
     {
+        /* CrypDom CalleeRestoreMacro: CdCsRestoreRegMicro only consumes Ureg0
+         * (src_index == 1, vmap) in completeAcc() after CdVmapLoadMicro commits
+         * in-order in MinorCPU LSQ; do not stall AGU/L1D load issue on Ureg0. */
+        if (staticInst->isCrypDomRestoreReg() && src_index == 1) {
+            src_index++;
+            continue;
+        }
         RegId reg = staticInst->srcRegIdx(src_index).flatten(*isa);
         unsigned short int index;
 

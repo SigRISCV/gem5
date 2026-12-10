@@ -1516,8 +1516,12 @@ LSQ::prepareCrypDomLoadResponse(LSQRequestPtr request)
         return;
     }
     ThreadID tid = request->inst->id.threadId;
-    Cycles dec_lat =
-        cpu.threads[tid]->getTC()->getIsaPtr()->crypdomDecLatency();
+    ThreadContext *cd_tc = cpu.threads[tid]->getTC();
+    if (!request->inst->staticInst->crypdomLoadNeedsDecryptTC(cd_tc)) {
+        request->crypdomLoadPath = false;
+        return;
+    }
+    Cycles dec_lat = cd_tc->getIsaPtr()->crypdomDecLatency();
     if (dec_lat > Cycles(0)) {
         Cycles start_cycle =
             std::max(cpu.curCycle(), crypdomDecryptNextIssueCycle[tid]);
@@ -1701,7 +1705,7 @@ LSQ::pushRequest(MinorDynInstPtr inst, bool isLoad, uint8_t *data,
 
     ThreadID cd_tid = inst->id.threadId;
     ThreadContext *cd_tc = cpu.threads[cd_tid]->getTC();
-    if (isLoad && inst->staticInst->crypdomLoadNeedsDecryptTC(cd_tc)) {
+    if (isLoad && inst->staticInst->isCrypDomLoad()) {
         request->crypdomLoadPath = true;
     } else if (!isLoad && inst->staticInst->crypdomStoreNeedsEncryptTC(cd_tc)) {
         ThreadID tid = cd_tid;

@@ -1166,7 +1166,12 @@ Rename::renameSrcRegs(const DynInstPtr &inst, ThreadID tid)
         inst->renameSrcReg(src_idx, renamed_reg);
 
         // See if the register is ready or not.
-        if (scoreboard->getReg(renamed_reg)) {
+        // CrypDom CalleeRestoreMacro: CdCsRestoreRegMicro only consumes Ureg0
+        // (src_idx == 1, vmap) in completeAcc(), after CdVmapLoadMicro completes.
+        // Allow AGU/L1D load issue without stalling IQ on Ureg0; LSQUnit ensures
+        // Ureg0 is ready on the scoreboard before completeAcc()/writeback().
+        if (scoreboard->getReg(renamed_reg) ||
+            (inst->staticInst->isCrypDomRestoreReg() && src_idx == 1)) {
             DPRINTF(Rename,
                     "[tid:%i] "
                     "Register %d (flat: %d) (%s) is ready.\n",

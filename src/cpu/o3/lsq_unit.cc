@@ -61,18 +61,35 @@ namespace o3
 {
 
 LSQUnit::WritebackEvent::WritebackEvent(const DynInstPtr &_inst,
-        PacketPtr _pkt, LSQUnit *lsq_ptr)
+        PacketPtr _pkt, LSQUnit *lsq_ptr, bool cd_vmap_wait, bool reschedule)
     : Event(Default_Pri, AutoDelete),
-      inst(_inst), pkt(_pkt), lsqPtr(lsq_ptr)
+      inst(_inst), pkt(_pkt), lsqPtr(lsq_ptr), cdVmapWait(cd_vmap_wait)
 {
     assert(_inst->savedRequest);
-    _inst->savedRequest->writebackScheduled();
+    if (!reschedule)
+        _inst->savedRequest->writebackScheduled();
 }
 
 void
 LSQUnit::WritebackEvent::process()
 {
     assert(!lsqPtr->cpu->switchedOut());
+
+    if (cdVmapWait && !inst->isSquashed()) {
+        if (!lsqPtr->crypdomVmapReady(inst)) {
+            WritebackEvent *next =
+                new WritebackEvent(inst, pkt, lsqPtr, true, true);
+            lsqPtr->cpu->schedule(next, lsqPtr->cpu->clockEdge(Cycles(1)));
+            return;
+        }
+        Cycles cd_delay = lsqPtr->crypdomDecryptDelay(inst);
+        if (cd_delay > Cycles(0)) {
+            WritebackEvent *next =
+                new WritebackEvent(inst, pkt, lsqPtr, false, true);
+            lsqPtr->cpu->schedule(next, lsqPtr->cpu->clockEdge(cd_delay));
+            return;
+        }
+    }
 
     lsqPtr->writeback(inst, pkt);
 
@@ -98,6 +115,14 @@ LSQUnit::recvTimingResp(PacketPtr pkt)
         ret = request->recvTimingResp(pkt);
     }
     return ret;
+}
+
+bool
+LSQUnit::crypdomVmapReady(const DynInstPtr &inst) const
+{
+    if (!inst->staticInst->isCrypDomRestoreReg())
+        return true;
+    return cpu->isPhysRegReady(inst->renamedSrcIdx(1));
 }
 
 Cycles
@@ -192,8 +217,7 @@ LSQUnit::completeDataAccess(PacketPtr pkt)
             }
 
             if (inst->isLoad() && !inst->isStore() && !inst->isAtomic()) {
-                Cycles cd_delay = crypdomDecryptDelay(inst);
-                if (cd_delay > Cycles(0)) {
+                if (!crypdomVmapReady(inst)) {
                     PacketPtr orig_pkt = request->mainPacket();
                     PacketPtr wb_pkt =
                         new Packet(orig_pkt->req, MemCmd::ReadResp);
@@ -201,10 +225,25 @@ LSQUnit::completeDataAccess(PacketPtr pkt)
                     std::memcpy(wb_pkt->getPtr<uint8_t>(),
                                 orig_pkt->getConstPtr<uint8_t>(),
                                 orig_pkt->getSize());
-                    WritebackEvent *wb = new WritebackEvent(inst, wb_pkt, this);
-                    cpu->schedule(wb, cpu->clockEdge(cd_delay));
+                    WritebackEvent *wb =
+                        new WritebackEvent(inst, wb_pkt, this, true);
+                    cpu->schedule(wb, cpu->clockEdge(Cycles(1)));
                 } else {
-                    writeback(inst, request->mainPacket());
+                    Cycles cd_delay = crypdomDecryptDelay(inst);
+                    if (cd_delay > Cycles(0)) {
+                        PacketPtr orig_pkt = request->mainPacket();
+                        PacketPtr wb_pkt =
+                            new Packet(orig_pkt->req, MemCmd::ReadResp);
+                        wb_pkt->allocate();
+                        std::memcpy(wb_pkt->getPtr<uint8_t>(),
+                                    orig_pkt->getConstPtr<uint8_t>(),
+                                    orig_pkt->getSize());
+                        WritebackEvent *wb =
+                            new WritebackEvent(inst, wb_pkt, this);
+                        cpu->schedule(wb, cpu->clockEdge(cd_delay));
+                    } else {
+                        writeback(inst, request->mainPacket());
+                    }
                 }
             } else {
                 writeback(inst, request->mainPacket());
@@ -1570,16 +1609,21 @@ LSQUnit::read(LSQRequest *request, ssize_t load_idx)
                     load_entry.setRequest(nullptr);
                 }
 
-                WritebackEvent *wb = new WritebackEvent(load_inst, data_pkt,
-                        this);
+                if (!crypdomVmapReady(load_inst)) {
+                    WritebackEvent *wb = new WritebackEvent(load_inst, data_pkt,
+                            this, true);
+                    cpu->schedule(wb, cpu->clockEdge(Cycles(1)));
+                } else {
+                    WritebackEvent *wb = new WritebackEvent(load_inst, data_pkt,
+                            this);
 
-                // We'll say this has a 1 cycle load-store forwarding latency
-                // for now, plus CrypDom pipelined decryption latency if active.
-                // @todo: Need to make this a parameter.
-                Cycles cd_delay = crypdomDecryptDelay(load_inst);
-                cpu->schedule(wb, cd_delay > Cycles(0)
-                                      ? cpu->clockEdge(cd_delay)
-                                      : curTick());
+                    // 1 cycle load-store forwarding latency plus CrypDom
+                    // pipelined decryption latency if active.
+                    Cycles cd_delay = crypdomDecryptDelay(load_inst);
+                    cpu->schedule(wb, cd_delay > Cycles(0)
+                                          ? cpu->clockEdge(cd_delay)
+                                          : curTick());
+                }
 
                 // Don't need to do anything special for split loads.
                 ++stats.forwLoads;
