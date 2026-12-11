@@ -984,11 +984,6 @@ Commit::commitInsts()
             bool commit_success = commitHead(head_inst, num_committed);
 
             if (commit_success) {
-                if (head_inst->staticInst->isCrypDomVmapLoad() &&
-                    head_inst->effAddrValid()) {
-                    cpu->tcBase(tid)->getIsaPtr()->crypdomVmapStackPop(
-                        head_inst->effAddr);
-                }
                 ++num_committed;
                 cpu->commitStats[tid]
                     ->committedInstType[head_inst->opClass()]++;

@@ -45,7 +45,6 @@
 #include "arch/riscv/regs/misc.hh"
 #include "arch/riscv/types.hh"
 #include "base/types.hh"
-#include "cpu/static_inst.hh"
 
 namespace gem5
 {
@@ -134,27 +133,7 @@ class ISA : public BaseISA
     Cycles _crypdomDecLatency;
     bool _crypdomBypassCipher;
     bool _crypdomTraceFaults;
-    unsigned _crypdomVmapStackEntries;
     bool _cdActive = false;
-
-    // Tiny LIFO Hardware Vmap Stack (~160-320 B for 8-16 entries, RAS-like,
-    // paddr-coherent): caches ONLY the 8B encrypted V-bitmap (fid==CS, r==0)
-    // pushed by committed calleesave and popped by committed calleerestore.
-    // Callee-save register slots are NOT cached: all restored pointers still
-    // access L1D and pay full 3/2/1-cycle QARMA decryption latency.
-    struct CdVmapEntry
-    {
-        bool valid = false;
-        Addr paddr = 0;
-        Addr vaddr = 0;
-        CrypDomTweakTag tag;
-        uint64_t kh = 0;
-        uint64_t kl = 0;
-        uint64_t ct = 0;
-    };
-
-    std::vector<CdVmapEntry> _cdVmapStack;
-    unsigned _cdVmapTos = 0;
 
   public:
     using Params = RiscvISAParams;
@@ -279,17 +258,6 @@ class ISA : public BaseISA
     {
         return crypdomIsExitTarget(target_pc);
     }
-    bool crypdomVmapCacheLookup(Addr paddr, Addr vaddr,
-                                const CrypDomTweakTag &tag,
-                                uint64_t &ct_out) const override;
-    void crypdomVmapStackPop(Addr vaddr) override;
-    void crypdomFrameCacheOnStore(Addr paddr, unsigned size, Addr vaddr,
-                                  const CrypDomTweakTag &tag, uint64_t ct,
-                                  bool is_vmap_store, bool is_cd_store,
-                                  bool can_populate) override;
-    void crypdomFrameCacheInvalidate(Addr paddr, unsigned size) override;
-    void crypdomFrameCacheSnoop(Addr paddr, Addr cache_block_mask) override;
-    void crypdomFrameCacheFlush() override;
 
     void syncCrypDomActiveState();
     uint64_t crypdomXoshiroNext();

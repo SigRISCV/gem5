@@ -191,43 +191,6 @@ LSQ::LSQRequest::isComplete() const
 }
 
 void
-LSQ::LSQRequest::crypdomNotifyCommittedStore(BaseISA *isa)
-{
-    if (!isa || isBarrier() || isLoad || !request || !request->hasPaddr())
-        return;
-    bool can_pop = !request->isUncacheable() && !request->isLocalAccess() &&
-                   !request->isAtomic() && !request->isLLSC() &&
-                   !request->isCacheMaintenance() &&
-                   packet != nullptr && request->getSize() == 8;
-    uint64_t ct = 0;
-    if (can_pop && packet->getSize() == 8 && packet->hasData()) {
-        std::memcpy(&ct, packet->getConstPtr<uint8_t>(), 8);
-    } else {
-        can_pop = false;
-    }
-    isa->crypdomFrameCacheOnStore(
-        request->getPaddr(), request->getSize(),
-        request->hasVaddr() ? request->getVaddr() : 0,
-        cdTweak, ct,
-        inst->staticInst->isCrypDomVmapStore(),
-        inst->staticInst->isCrypDomStore(),
-        can_pop);
-}
-
-void
-LSQ::SplitDataRequest::crypdomNotifyCommittedStore(BaseISA *isa)
-{
-    if (!isa || isLoad)
-        return;
-    for (const auto &frag : fragmentRequests) {
-        if (frag && frag->hasPaddr()) {
-            isa->crypdomFrameCacheInvalidate(frag->getPaddr(),
-                                             frag->getSize());
-        }
-    }
-}
-
-void
 LSQ::LSQRequest::reportData(std::ostream &os) const
 {
     os << (isLoad ? 'R' : 'W') << ';';
@@ -797,12 +760,6 @@ LSQ::StoreBuffer::insert(LSQRequestPtr request)
     if (request->state != LSQRequest::Complete)
         request->setState(LSQRequest::StoreInStoreBuffer);
 
-    if (!request->isBarrier() && !request->isLoad) {
-        ThreadContext *cd_tc =
-            lsq.cpu.threads[request->inst->id.threadId]->getTC();
-        request->crypdomNotifyCommittedStore(cd_tc->getIsaPtr());
-    }
-
     slots.push_back(request);
 
     /* Let's try and wake up the processor for the next cycle to step
@@ -1193,28 +1150,6 @@ LSQ::tryToSendToTransfers(LSQRequestPtr request)
                 break;
               case NoAddrRangeCoverage:
                 DPRINTF(MinorMem, "No forwardable data from store buffer\n");
-                if (request->inst->staticInst->isCrypDomVmapLoad() &&
-                    request->request && request->request->hasPaddr() &&
-                    request->request->hasVaddr() &&
-                    !request->request->isUncacheable() &&
-                    !request->request->isLocalAccess() &&
-                    request->packet != nullptr &&
-                    request->packet->getSize() == 8) {
-                    ThreadContext *cd_tc =
-                        cpu.threads[request->inst->id.threadId]->getTC();
-                    uint64_t cached_ct = 0;
-                    if (cd_tc->getIsaPtr()->crypdomVmapCacheLookup(
-                            request->request->getPaddr(),
-                            request->request->getVaddr(),
-                            request->cdTweak, cached_ct)) {
-                        std::memcpy(request->packet->getPtr<uint8_t>(),
-                                    &cached_ct, 8);
-                        request->packet->makeResponse();
-                        request->crypdomLoadPath = false;
-                        request->crypdomResponsePrepared = true;
-                        do_access = false;
-                    }
-                }
                 /* Fall through to try access */
                 break;
             }
@@ -1314,14 +1249,6 @@ LSQ::tryToSend(LSQRequestPtr request)
             DPRINTF(MinorMem, "Sent data memory request\n");
 
             numAccessesInMemorySystem++;
-
-            if (!request->isLoad &&
-                request->state != LSQRequest::StoreInStoreBuffer &&
-                request->state != LSQRequest::StoreBufferIssuing) {
-                ThreadContext *cd_tc =
-                    cpu.threads[request->inst->id.threadId]->getTC();
-                request->crypdomNotifyCommittedStore(cd_tc->getIsaPtr());
-            }
 
             request->stepToNextPacket();
 
@@ -1999,9 +1926,8 @@ LSQ::recvTimingSnoopReq(PacketPtr pkt)
 
     if (pkt->isInvalidate() || pkt->isWrite()) {
         for (ThreadID tid = 0; tid < cpu.numThreads; tid++) {
-            auto *isa = cpu.getContext(tid)->getIsaPtr();
-            isa->handleLockedSnoop(pkt, cacheBlockMask);
-            isa->crypdomFrameCacheSnoop(pkt->getAddr(), cacheBlockMask);
+            cpu.getContext(tid)->getIsaPtr()->handleLockedSnoop(
+                    pkt, cacheBlockMask);
         }
     }
 }
@@ -2022,9 +1948,8 @@ LSQ::threadSnoop(LSQRequestPtr request)
             }
 
             if (pkt->isInvalidate() || pkt->isWrite()) {
-                auto *isa = cpu.getContext(tid)->getIsaPtr();
-                isa->handleLockedSnoop(pkt, cacheBlockMask);
-                isa->crypdomFrameCacheSnoop(pkt->getAddr(), cacheBlockMask);
+                cpu.getContext(tid)->getIsaPtr()->handleLockedSnoop(pkt,
+                        cacheBlockMask);
             }
         }
     }

@@ -354,10 +354,7 @@ ISA::ISA(const Params &p) : BaseISA(p, "riscv"),
     _crypdomDecLatency(p.crypdom_dec_latency),
     _crypdomBypassCipher(p.crypdom_bypass_cipher),
     _crypdomTraceFaults(p.crypdom_trace_faults),
-    _crypdomVmapStackEntries(p.crypdom_vmap_stack_entries),
-    _cdActive(false),
-    _cdVmapStack(p.crypdom_vmap_stack_entries),
-    _cdVmapTos(0)
+    _cdActive(false)
 {
     _regClasses.push_back(&intRegClass);
     _regClasses.push_back(&floatRegClass);
@@ -421,7 +418,6 @@ void ISA::clear()
 {
     std::fill(miscRegFile.begin(), miscRegFile.end(), 0);
     _cdActive = false;
-    crypdomFrameCacheFlush();
 
     miscRegFile[MISCREG_PRV] = PRV_M;
     miscRegFile[MISCREG_VENDORID] = 0;
@@ -890,7 +886,6 @@ ISA::setMiscReg(RegIndex idx, RegVal val)
                 // large ASID space."
 
                 setMiscRegNoEffect(idx, new_val);
-                crypdomFrameCacheFlush();
             }
             break;
 
@@ -905,7 +900,6 @@ ISA::setMiscReg(RegIndex idx, RegVal val)
                     new_val.mode = cur_val.mode;
 
                 setMiscRegNoEffect(idx, new_val);
-                crypdomFrameCacheFlush();
             }
             break;
 
@@ -1033,15 +1027,6 @@ ISA::setMiscReg(RegIndex idx, RegVal val)
                 syncCrypDomActiveState();
             }
             break;
-          case MISCREG_SKEYL:
-          case MISCREG_SKEYH:
-          case MISCREG_MKEYL:
-          case MISCREG_MKEYH:
-            {
-                setMiscRegNoEffect(idx, val);
-                crypdomFrameCacheFlush();
-            }
-            break;
           case MISCREG_CD_PC_SR:
             {
                 setMiscRegNoEffect(idx, val & CRYPDOM_SR_MASK);
@@ -1102,120 +1087,6 @@ ISA::unserialize(CheckpointIn &cp)
     DPRINTF(Checkpoint, "Unserializing Riscv Misc Registers\n");
     UNSERIALIZE_CONTAINER(miscRegFile);
     UNSERIALIZE_SCALAR(_cdActive);
-    crypdomFrameCacheFlush();
-}
-
-void
-ISA::crypdomFrameCacheFlush()
-{
-    for (auto &e : _cdVmapStack)
-        e.valid = false;
-    _cdVmapTos = 0;
-}
-
-void
-ISA::crypdomFrameCacheInvalidate(Addr paddr, unsigned size)
-{
-    if (!_enableCrypDom || _cdVmapStack.empty() || size == 0)
-        return;
-    Addr end = paddr + size;
-    for (auto &e : _cdVmapStack) {
-        if (e.valid && e.paddr < end && (e.paddr + 8) > paddr) {
-            e.valid = false;
-        }
-    }
-}
-
-void
-ISA::crypdomFrameCacheSnoop(Addr paddr, Addr cache_block_mask)
-{
-    if (!_enableCrypDom || _cdVmapStack.empty())
-        return;
-    Addr line = paddr & cache_block_mask;
-    Addr line_size = (~cache_block_mask) + 1;
-    if (line_size == 0 || line_size > 4096) {
-        crypdomFrameCacheFlush();
-        return;
-    }
-    crypdomFrameCacheInvalidate(line, static_cast<unsigned>(line_size));
-}
-
-bool
-ISA::crypdomVmapCacheLookup(Addr paddr, Addr vaddr, const CrypDomTweakTag &tag,
-                            uint64_t &ct_out) const
-{
-    const unsigned n = static_cast<unsigned>(_cdVmapStack.size());
-    if (!_enableCrypDom || n == 0 || !tag.active ||
-        tag.fid != CRYPDOM_FID_CS || tag.r != 0 || (paddr & 7) != 0)
-        return false;
-    uint64_t cur_kl = (tag.priv == PRV_U)
-        ? miscRegFile[MISCREG_SKEYL] : miscRegFile[MISCREG_MKEYL];
-    uint64_t cur_kh = (tag.priv == PRV_U)
-        ? miscRegFile[MISCREG_SKEYH] : miscRegFile[MISCREG_MKEYH];
-    // Search LIFO from top-of-stack downward (hits slot 0 in normal call/ret).
-    for (unsigned d = 0; d < n; ++d) {
-        unsigned idx = (_cdVmapTos + n - d) % n;
-        const auto &e = _cdVmapStack[idx];
-        if (e.valid && e.paddr == paddr && e.vaddr == vaddr &&
-            e.tag == tag && e.kh == cur_kh && e.kl == cur_kl) {
-            ct_out = e.ct;
-            return true;
-        }
-    }
-    return false;
-}
-
-void
-ISA::crypdomVmapStackPop(Addr vaddr)
-{
-    const unsigned n = static_cast<unsigned>(_cdVmapStack.size());
-    if (!_enableCrypDom || n == 0)
-        return;
-    for (unsigned d = 0; d < n; ++d) {
-        unsigned idx = (_cdVmapTos + n - d) % n;
-        if (_cdVmapStack[idx].valid && _cdVmapStack[idx].vaddr == vaddr) {
-            // Pop matched frame and unwind any skipped dead frames (e.g. longjmp).
-            for (unsigned k = 0; k <= d; ++k) {
-                _cdVmapStack[(_cdVmapTos + n - k) % n].valid = false;
-            }
-            _cdVmapTos = (_cdVmapTos + n - d - 1) % n;
-            return;
-        }
-    }
-}
-
-void
-ISA::crypdomFrameCacheOnStore(Addr paddr, unsigned size, Addr vaddr,
-                              const CrypDomTweakTag &tag, uint64_t ct,
-                              bool is_vmap_store, bool is_cd_store,
-                              bool can_populate)
-{
-    const unsigned n = static_cast<unsigned>(_cdVmapStack.size());
-    if (!_enableCrypDom || n == 0 || size == 0)
-        return;
-    // Always invalidate overlapping Vmap entries on every committed store.
-    crypdomFrameCacheInvalidate(paddr, size);
-
-    if (!can_populate || !is_cd_store || !is_vmap_store || size != 8 ||
-        (paddr & 7) != 0 || !tag.active || tag.fid != CRYPDOM_FID_CS ||
-        tag.r != 0)
-        return;
-
-    uint64_t cur_kl = (tag.priv == PRV_U)
-        ? miscRegFile[MISCREG_SKEYL] : miscRegFile[MISCREG_MKEYL];
-    uint64_t cur_kh = (tag.priv == PRV_U)
-        ? miscRegFile[MISCREG_SKEYH] : miscRegFile[MISCREG_MKEYH];
-
-    // Circular LIFO push: oldest frame evicted automatically beyond depth N.
-    _cdVmapTos = (_cdVmapTos + 1) % n;
-    auto &slot = _cdVmapStack[_cdVmapTos];
-    slot.valid = true;
-    slot.paddr = paddr;
-    slot.vaddr = vaddr;
-    slot.tag = tag;
-    slot.kh = cur_kh;
-    slot.kl = cur_kl;
-    slot.ct = ct;
 }
 
 void

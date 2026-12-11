@@ -147,9 +147,6 @@ class RiscvISA(BaseISA):
     crypdom_trace_faults = Param.Bool(
         False, "Log CrypDom architectural faults to stderr"
     )
-    crypdom_vmap_stack_entries = Param.Unsigned(
-        16, "Entries in LIFO hardware Vmap Stack (0=disabled, 8/16 typical ~160-320B)"
-    )
 
     wfi_resume_on_pending = Param.Bool(
         False,

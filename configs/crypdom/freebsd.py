@@ -119,7 +119,6 @@ def configure_crypdom_cores(processor, args):
             isa.crypdom_enc_latency = args.crypdom_enc_latency
             isa.crypdom_bypass_cipher = args.crypdom_bypass_cipher
             isa.crypdom_trace_faults = args.crypdom_trace_faults
-            isa.crypdom_vmap_stack_entries = args.crypdom_vmap_stack_entries
         if args.close_store_early_issue and hasattr(
             cpu, "executeAllowEarlyMemoryIssue"
         ):
@@ -236,12 +235,6 @@ def main():
         type=int,
         default=None,
         help="Extra cycles for LF/CALLEERESTORE decryption (default: 9->3, 6->2, 3->1)",
-    )
-    parser.add_argument(
-        "--crypdom-vmap-stack-entries",
-        type=int,
-        default=16,
-        help="Entries in LIFO hardware Vmap Stack (0=off, default 16 ~320B)",
     )
     parser.add_argument(
         "--crypdom-enc-latency",

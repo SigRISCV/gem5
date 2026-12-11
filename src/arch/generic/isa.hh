@@ -52,7 +52,6 @@
 namespace gem5
 {
 
-struct CrypDomTweakTag;
 class ThreadContext;
 class ExecContext;
 
@@ -107,22 +106,6 @@ class BaseISA : public SimObject
     {
         return false;
     }
-    virtual bool crypdomVmapCacheLookup(Addr paddr, Addr vaddr,
-                                        const CrypDomTweakTag &tag,
-                                        uint64_t &ct_out) const
-    {
-        return false;
-    }
-    virtual void crypdomVmapStackPop(Addr vaddr) {}
-    virtual void crypdomFrameCacheOnStore(Addr paddr, unsigned size,
-                                          Addr vaddr,
-                                          const CrypDomTweakTag &tag,
-                                          uint64_t ct, bool is_vmap_store,
-                                          bool is_cd_store,
-                                          bool can_populate) {}
-    virtual void crypdomFrameCacheInvalidate(Addr paddr, unsigned size) {}
-    virtual void crypdomFrameCacheSnoop(Addr paddr, Addr cache_block_mask) {}
-    virtual void crypdomFrameCacheFlush() {}
 
     // Locked memory handling functions.
     virtual void handleLockedRead(const RequestPtr &req) {}

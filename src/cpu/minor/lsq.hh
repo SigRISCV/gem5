@@ -277,9 +277,6 @@ class LSQ : public Named
          *  of preceding faults */
         bool isComplete() const;
 
-        /** Notify ISA CrypDomFrameCache of a committed store/atomic */
-        virtual void crypdomNotifyCommittedStore(BaseISA *isa);
-
         /** MinorTrace report interface */
         void reportData(std::ostream &os) const;
     };
@@ -476,8 +473,6 @@ class LSQ : public Named
 
         /** Part of the address translation loop, see startAddTranslation */
         void sendNextFragmentToTranslation();
-
-        void crypdomNotifyCommittedStore(BaseISA *isa) override;
     };
 
     /** Store buffer.  This contains stores which have been committed

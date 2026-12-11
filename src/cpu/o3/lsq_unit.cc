@@ -570,8 +570,6 @@ LSQUnit::checkSnoop(PacketPtr pkt)
         bool no_squash = cpu->thread[x]->noSquashFromTC;
         cpu->thread[x]->noSquashFromTC = true;
         tc->getIsaPtr()->handleLockedSnoop(pkt, cacheBlockMask);
-        tc->getIsaPtr()->crypdomFrameCacheSnoop(pkt->getAddr(),
-                                                cacheBlockMask);
         cpu->thread[x]->noSquashFromTC = no_squash;
     }
 
@@ -1045,34 +1043,6 @@ LSQUnit::writebackStores()
             storeWBIt++;
             continue;
         }
-        /* Notify on-chip CrypDom Frame Cache of committed store */
-        {
-            auto *isa = cpu->tcBase(lsqID)->getIsaPtr();
-            if (!request->isSplit() && !inst->isAtomic() &&
-                !inst->isStoreConditional() &&
-                !request->mainReq()->isUncacheable() &&
-                !request->mainReq()->isCacheMaintenance() &&
-                request->mainReq()->hasPaddr() && request->_size == 8) {
-                uint64_t ct = 0;
-                std::memcpy(&ct, inst->memData, 8);
-                isa->crypdomFrameCacheOnStore(
-                    request->mainReq()->getPaddr(), request->_size,
-                    request->mainReq()->hasVaddr()
-                        ? request->mainReq()->getVaddr() : 0,
-                    storeWBIt->cdTweak(), ct,
-                    inst->staticInst->isCrypDomVmapStore(),
-                    inst->staticInst->isCrypDomStore(), true);
-            } else {
-                for (size_t i = 0; i < request->numReqs(); ++i) {
-                    const auto &r = request->req(i);
-                    if (r && r->hasPaddr()) {
-                        isa->crypdomFrameCacheInvalidate(r->getPaddr(),
-                                                         r->getSize());
-                    }
-                }
-            }
-        }
-
         /* Send to cache */
         request->sendPacketToCache();
 
@@ -1788,36 +1758,6 @@ LSQUnit::read(LSQRequest *request, ssize_t load_idx)
                 load_entry.setRequest(nullptr);
                 return NoFault;
             }
-        }
-    }
-
-    // Check on-chip CrypDom Vmap Cache (1-cycle SRAM hit, bypasses L1D).
-    if (load_inst->staticInst->isCrypDomVmapLoad() && !request->isSplit() &&
-        request->mainReq()->hasPaddr() && request->mainReq()->hasVaddr() &&
-        request->mainReq()->getSize() == 8 &&
-        !request->mainReq()->isUncacheable() &&
-        !request->mainReq()->isLocalAccess() &&
-        !request->mainReq()->isHTMCmd()) {
-        CrypDomTweakTag ltag;
-        load_inst->staticInst->getCrypDomLoadTweak(load_inst.get(), ltag);
-        uint64_t cached_ct = 0;
-        if (cpu->tcBase(lsqID)->getIsaPtr()->crypdomVmapCacheLookup(
-                request->mainReq()->getPaddr(),
-                request->mainReq()->getVaddr(), ltag, cached_ct)) {
-            if (!load_inst->memData) {
-                load_inst->memData = new uint8_t[8];
-            }
-            std::memcpy(load_inst->memData, &cached_ct, 8);
-            PacketPtr data_pkt =
-                new Packet(request->mainReq(), MemCmd::ReadReq);
-            data_pkt->dataStatic(load_inst->memData);
-            if (request->isAnyOutstandingRequest()) {
-                request->discard();
-                load_entry.setRequest(nullptr);
-            }
-            WritebackEvent *wb = new WritebackEvent(load_inst, data_pkt, this);
-            cpu->schedule(wb, curTick());
-            return NoFault;
         }
     }
 
