@@ -54,6 +54,37 @@ makeCrypDomFault(ExecContext *xc, ISA *isa, Addr tval, const char *reason)
 }
 
 inline Fault
+makeCrypDomFaultTC(ThreadContext *tc, Addr tval, const char *reason)
+{
+    auto *isa = static_cast<ISA *>(tc->getIsaPtr());
+    if (isa && isa->crypdomTraceFaults()) {
+        std::fprintf(stderr,
+                     "[CRYPDOM FAULT] pc=0x%" PRIx64 " priv=%d cdcsr=0x%" PRIx64
+                     " tval=0x%" PRIx64 " reason=%s\n",
+                     static_cast<uint64_t>(tc->pcState().instAddr()),
+                     static_cast<int>(tc->readMiscRegNoEffect(MISCREG_PRV)),
+                     static_cast<uint64_t>(tc->readMiscRegNoEffect(MISCREG_CDCSR)),
+                     static_cast<uint64_t>(tval), reason);
+    }
+    return std::make_shared<CrypDomFault>(tval);
+}
+
+inline CrypDomTweakTag
+buildTweakTag(ThreadContext *tc, RegVal base_sr, uint8_t r, uint8_t fid)
+{
+    CrypDomTweakTag tag;
+    tag.active = true;
+    tag.r = r;
+    tag.fid = fid;
+    uint8_t prv = static_cast<uint8_t>(tc->readMiscRegNoEffect(MISCREG_PRV));
+    tag.priv = prv;
+    tag.oid = (prv == PRV_U)
+                  ? static_cast<uint32_t>(base_sr & CRYPDOM_SR_OID_MASK)
+                  : 0;
+    return tag;
+}
+
+inline Fault
 checkKeyAndOid(ExecContext *xc, ISA *isa, ExtMachInst machInst, RegVal base_sr,
                Addr ea, uint64_t &kh, uint64_t &kl, uint32_t &oid)
 {
@@ -119,6 +150,30 @@ class CdCsSaveRegMicro : public RiscvMicroInst
     {
         return (tc->readMiscRegNoEffect(MISCREG_PRV) == PRV_U) &&
                ((tc->getReg(ccRegClass[_regIdx]) & CRYPDOM_SR_VALID) != 0);
+    }
+    void
+    getCrypDomStoreTweak(ExecContext *xc, CrypDomTweakTag &tag) const override
+    {
+        bool is_u = (xc->tcBase()->readMiscRegNoEffect(MISCREG_PRV) == PRV_U);
+        if (is_u && ((xc->getRegOperand(this, 3) & CRYPDOM_SR_VALID) != 0)) {
+            tag = buildTweakTag(xc->tcBase(), xc->getRegOperand(this, 2),
+                                1, CRYPDOM_FID_CS);
+        } else {
+            tag = CrypDomTweakTag{};
+        }
+    }
+    void
+    getCrypDomStoreTweakTC(ThreadContext *tc,
+                           CrypDomTweakTag &tag) const override
+    {
+        bool is_u = (tc->readMiscRegNoEffect(MISCREG_PRV) == PRV_U);
+        if (is_u && ((tc->getReg(ccRegClass[_regIdx]) & CRYPDOM_SR_VALID) != 0)) {
+            RegVal base_sr =
+                (machInst.rs1 == 0) ? 0 : tc->getReg(ccRegClass[machInst.rs1]);
+            tag = buildTweakTag(tc, base_sr, 1, CRYPDOM_FID_CS);
+        } else {
+            tag = CrypDomTweakTag{};
+        }
     }
 
     Fault
@@ -232,6 +287,20 @@ class CdVmapStoreMicro : public RiscvMicroInst
     {
         return false;
     }
+    void
+    getCrypDomStoreTweak(ExecContext *xc, CrypDomTweakTag &tag) const override
+    {
+        tag = buildTweakTag(xc->tcBase(), xc->getRegOperand(this, 1),
+                            0, CRYPDOM_FID_CS);
+    }
+    void
+    getCrypDomStoreTweakTC(ThreadContext *tc,
+                           CrypDomTweakTag &tag) const override
+    {
+        RegVal base_sr =
+            (machInst.rs1 == 0) ? 0 : tc->getReg(ccRegClass[machInst.rs1]);
+        tag = buildTweakTag(tc, base_sr, 0, CRYPDOM_FID_CS);
+    }
 
     Fault
     prepareStore(ExecContext *xc, Addr &ea0, uint64_t &ct) const
@@ -335,38 +404,38 @@ class CdVmapLoadMicro : public RiscvMicroInst
     }
 
     bool isCrypDomLoad() const override { return true; }
-    bool isCrypDomVmapLoad() const override { return true; }
     bool crypdomLoadNeedsDecrypt(ExecContext *xc) const override
     {
-        return true;
+        return false;
     }
     bool crypdomLoadNeedsDecryptTC(ThreadContext *tc) const override
     {
-        return true;
+        return false;
     }
-    bool crypdomPreviewVmap(ThreadContext *tc, RegVal base_sr, Addr ea0,
-                            uint64_t ct, uint64_t &vmap_out) const override
+    void
+    getCrypDomLoadTweak(ExecContext *xc, CrypDomTweakTag &tag) const override
     {
-        auto *isa = static_cast<ISA *>(tc->getIsaPtr());
-        if (!isa || !isa->enableCrypDom())
-            return false;
-        uint64_t kh = 0, kl = 0;
-        uint32_t oid = 0;
-        if (tc->readMiscRegNoEffect(MISCREG_PRV) == PRV_U) {
-            uint32_t base_oid =
-                static_cast<uint32_t>(base_sr & CRYPDOM_SR_OID_MASK);
-            if ((base_sr & CRYPDOM_SR_VALID) == 0 || base_oid == 0)
-                return false;
-            oid = base_oid;
-            kl = tc->readMiscRegNoEffect(MISCREG_SKEYL);
-            kh = tc->readMiscRegNoEffect(MISCREG_SKEYH);
-        } else {
-            oid = 0;
-            kl = tc->readMiscRegNoEffect(MISCREG_MKEYL);
-            kh = tc->readMiscRegNoEffect(MISCREG_MKEYH);
-        }
-        vmap_out = isa->crypdomDec(ct, 0, oid, CRYPDOM_FID_CS, ea0, kh, kl);
-        return true;
+        tag = buildTweakTag(xc->tcBase(), xc->getRegOperand(this, 1),
+                            0, CRYPDOM_FID_CS);
+    }
+    void
+    getCrypDomLoadTweakTC(ThreadContext *tc,
+                          CrypDomTweakTag &tag) const override
+    {
+        RegVal base_sr =
+            (machInst.rs1 == 0) ? 0 : tc->getReg(ccRegClass[machInst.rs1]);
+        tag = buildTweakTag(tc, base_sr, 0, CRYPDOM_FID_CS);
+    }
+    Fault
+    makeCrypDomStlfFault(ExecContext *xc, Addr tval) const override
+    {
+        auto *isa = static_cast<ISA *>(xc->tcBase()->getIsaPtr());
+        return makeCrypDomFault(xc, isa, tval, "STLF tweak mismatch");
+    }
+    Fault
+    makeCrypDomStlfFaultTC(ThreadContext *tc, Addr tval) const override
+    {
+        return makeCrypDomFaultTC(tc, tval, "STLF tweak mismatch");
     }
 
     Fault
@@ -489,7 +558,6 @@ class CdCsRestoreRegMicro : public RiscvMicroInst
 
     bool isCrypDomLoad() const override { return true; }
     bool isCrypDomRestoreReg() const override { return true; }
-    int crypdomRestoreRegBit() const override { return static_cast<int>(_k); }
     bool
     crypdomLoadNeedsDecrypt(ExecContext *xc) const override
     {
@@ -499,6 +567,39 @@ class CdCsRestoreRegMicro : public RiscvMicroInst
     crypdomLoadNeedsDecryptTC(ThreadContext *tc) const override
     {
         return ((tc->getReg(int_reg::Ureg0) >> _k) & 1ULL) != 0;
+    }
+    void
+    getCrypDomLoadTweak(ExecContext *xc, CrypDomTweakTag &tag) const override
+    {
+        if (((xc->getRegOperand(this, 1) >> _k) & 1ULL) != 0) {
+            tag = buildTweakTag(xc->tcBase(), xc->getRegOperand(this, 2),
+                                1, CRYPDOM_FID_CS);
+        } else {
+            tag = CrypDomTweakTag{};
+        }
+    }
+    void
+    getCrypDomLoadTweakTC(ThreadContext *tc,
+                          CrypDomTweakTag &tag) const override
+    {
+        if (((tc->getReg(int_reg::Ureg0) >> _k) & 1ULL) != 0) {
+            RegVal base_sr =
+                (machInst.rs1 == 0) ? 0 : tc->getReg(ccRegClass[machInst.rs1]);
+            tag = buildTweakTag(tc, base_sr, 1, CRYPDOM_FID_CS);
+        } else {
+            tag = CrypDomTweakTag{};
+        }
+    }
+    Fault
+    makeCrypDomStlfFault(ExecContext *xc, Addr tval) const override
+    {
+        auto *isa = static_cast<ISA *>(xc->tcBase()->getIsaPtr());
+        return makeCrypDomFault(xc, isa, tval, "STLF tweak mismatch");
+    }
+    Fault
+    makeCrypDomStlfFaultTC(ThreadContext *tc, Addr tval) const override
+    {
+        return makeCrypDomFaultTC(tc, tval, "STLF tweak mismatch");
     }
 
     Fault
@@ -624,6 +725,36 @@ CrypDomLoadInst::CrypDomLoadInst(const char *mnem, ExtMachInst machInst,
     _numTypedDestRegs[CCRegClass] = (machInst.rd != 0) ? 1 : 0;
     flags[IsLoad] = true;
     
+}
+
+void
+CrypDomLoadInst::getCrypDomLoadTweak(ExecContext *xc,
+                                     CrypDomTweakTag &tag) const
+{
+    tag = buildTweakTag(xc->tcBase(), xc->getRegOperand(this, 1),
+                        _isCap ? 1 : 0, _fid);
+}
+
+void
+CrypDomLoadInst::getCrypDomLoadTweakTC(ThreadContext *tc,
+                                       CrypDomTweakTag &tag) const
+{
+    RegVal base_sr =
+        (machInst.rs1 == 0) ? 0 : tc->getReg(ccRegClass[machInst.rs1]);
+    tag = buildTweakTag(tc, base_sr, _isCap ? 1 : 0, _fid);
+}
+
+Fault
+CrypDomLoadInst::makeCrypDomStlfFault(ExecContext *xc, Addr tval) const
+{
+    auto *isa = static_cast<ISA *>(xc->tcBase()->getIsaPtr());
+    return makeCrypDomFault(xc, isa, tval, "STLF tweak mismatch");
+}
+
+Fault
+CrypDomLoadInst::makeCrypDomStlfFaultTC(ThreadContext *tc, Addr tval) const
+{
+    return makeCrypDomFaultTC(tc, tval, "STLF tweak mismatch");
 }
 
 Fault
@@ -796,6 +927,23 @@ prepareCrypDomStore(const RiscvStaticInst *si, ExecContext *xc, int64_t off,
     }
     ct = isa->crypdomEnc(plain, is_cap ? 1 : 0, oid, fid, ea, kh, kl);
     return NoFault;
+}
+
+void
+CrypDomStoreInst::getCrypDomStoreTweak(ExecContext *xc,
+                                       CrypDomTweakTag &tag) const
+{
+    tag = buildTweakTag(xc->tcBase(), xc->getRegOperand(this, 2),
+                        _isCap ? 1 : 0, _fid);
+}
+
+void
+CrypDomStoreInst::getCrypDomStoreTweakTC(ThreadContext *tc,
+                                         CrypDomTweakTag &tag) const
+{
+    RegVal base_sr =
+        (machInst.rs1 == 0) ? 0 : tc->getReg(ccRegClass[machInst.rs1]);
+    tag = buildTweakTag(tc, base_sr, _isCap ? 1 : 0, _fid);
 }
 
 Fault

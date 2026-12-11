@@ -85,6 +85,27 @@ class InstRecord;
  * solely on these flags can process instructions without being
  * recompiled for multiple ISAs.
  */
+struct CrypDomTweakTag
+{
+    bool active = false;
+    uint8_t r = 0;
+    uint8_t fid = 0;
+    uint8_t priv = 0;
+    uint32_t oid = 0;
+
+    bool
+    operator==(const CrypDomTweakTag &o) const
+    {
+        return active == o.active && r == o.r && fid == o.fid &&
+               priv == o.priv && oid == o.oid;
+    }
+    bool
+    operator!=(const CrypDomTweakTag &o) const
+    {
+        return !(*this == o);
+    }
+};
+
 class StaticInst : public RefCounted, public StaticInstFlags
 {
   public:
@@ -238,15 +259,7 @@ class StaticInst : public RefCounted, public StaticInstFlags
     static StaticInstPtr nullStaticInstPtr;
 
     virtual bool isCrypDomLoad() const { return false; }
-    virtual bool isCrypDomVmapLoad() const { return false; }
     virtual bool isCrypDomRestoreReg() const { return false; }
-    virtual int crypdomRestoreRegBit() const { return -1; }
-    virtual bool crypdomPreviewVmap(ThreadContext *tc, RegVal base_sr,
-                                    Addr ea0, uint64_t ct,
-                                    uint64_t &vmap_out) const
-    {
-        return false;
-    }
     virtual bool isCrypDomStore() const { return false; }
     virtual bool isCrypDomSwitchs() const { return false; }
     virtual bool crypdomLoadNeedsDecrypt(ExecContext *xc) const
@@ -260,6 +273,34 @@ class StaticInst : public RefCounted, public StaticInstFlags
     virtual bool crypdomStoreNeedsEncryptTC(ThreadContext *tc) const
     {
         return isCrypDomStore();
+    }
+    virtual void getCrypDomStoreTweak(ExecContext *xc,
+                                      CrypDomTweakTag &tag) const
+    {
+        tag = CrypDomTweakTag{};
+    }
+    virtual void getCrypDomLoadTweak(ExecContext *xc,
+                                     CrypDomTweakTag &tag) const
+    {
+        tag = CrypDomTweakTag{};
+    }
+    virtual void getCrypDomStoreTweakTC(ThreadContext *tc,
+                                        CrypDomTweakTag &tag) const
+    {
+        tag = CrypDomTweakTag{};
+    }
+    virtual void getCrypDomLoadTweakTC(ThreadContext *tc,
+                                       CrypDomTweakTag &tag) const
+    {
+        tag = CrypDomTweakTag{};
+    }
+    virtual Fault makeCrypDomStlfFault(ExecContext *xc, Addr tval) const
+    {
+        return NoFault;
+    }
+    virtual Fault makeCrypDomStlfFaultTC(ThreadContext *tc, Addr tval) const
+    {
+        return NoFault;
     }
 
     virtual uint64_t getEMI() const { return 0; }

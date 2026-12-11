@@ -31,6 +31,12 @@ class CrypDomLoadInst : public RiscvStaticInst
     CrypDomLoadInst(const char *mnem, ExtMachInst machInst, bool is_cap);
 
     bool isCrypDomLoad() const override { return true; }
+    void getCrypDomLoadTweak(ExecContext *xc,
+                             CrypDomTweakTag &tag) const override;
+    void getCrypDomLoadTweakTC(ThreadContext *tc,
+                               CrypDomTweakTag &tag) const override;
+    Fault makeCrypDomStlfFault(ExecContext *xc, Addr tval) const override;
+    Fault makeCrypDomStlfFaultTC(ThreadContext *tc, Addr tval) const override;
 
     Fault execute(ExecContext *xc, trace::InstRecord *traceData) const override;
     Fault initiateAcc(ExecContext *xc,
@@ -54,6 +60,10 @@ class CrypDomStoreInst : public RiscvStaticInst
     CrypDomStoreInst(const char *mnem, ExtMachInst machInst, bool is_cap);
 
     bool isCrypDomStore() const override { return true; }
+    void getCrypDomStoreTweak(ExecContext *xc,
+                              CrypDomTweakTag &tag) const override;
+    void getCrypDomStoreTweakTC(ThreadContext *tc,
+                                CrypDomTweakTag &tag) const override;
 
     Fault execute(ExecContext *xc, trace::InstRecord *traceData) const override;
     Fault initiateAcc(ExecContext *xc,

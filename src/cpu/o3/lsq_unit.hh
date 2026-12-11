@@ -47,7 +47,6 @@
 #include <map>
 #include <memory>
 #include <queue>
-#include <unordered_map>
 
 #include "arch/generic/debugfaults.hh"
 #include "arch/generic/vec_reg.hh"
@@ -163,6 +162,8 @@ class LSQUnit
          * style instructs (ARM DC ZVA; ALPHA WH64)
          */
         bool _isAllZeros = false;
+        /** CrypDom tweak metadata for tweak-checked STLF. */
+        CrypDomTweakTag _cdTweak;
 
       public:
         static constexpr size_t DataSize = sizeof(_data);
@@ -179,6 +180,7 @@ class LSQUnit
         {
             LSQEntry::clear();
             _canWB = _completed = _committed = _isAllZeros = false;
+            _cdTweak = CrypDomTweakTag{};
         }
 
         /** Member accessors. */
@@ -193,6 +195,8 @@ class LSQUnit
         const bool& isAllZeros() const { return _isAllZeros; }
         char* data() { return _data; }
         const char* data() const { return _data; }
+        CrypDomTweakTag& cdTweak() { return _cdTweak; }
+        const CrypDomTweakTag& cdTweak() const { return _cdTweak; }
         /** @} */
     };
     using LQEntry = LSQEntry;
@@ -429,7 +433,9 @@ class LSQUnit
         /** Constructs a writeback event. */
         WritebackEvent(const DynInstPtr &_inst, PacketPtr pkt,
                 LSQUnit *lsq_ptr, bool cd_vmap_wait = false,
-                bool reschedule = false);
+                bool reschedule = false, bool cd_stlf = false,
+                bool cd_stlf_exact8b = false,
+                CrypDomTweakTag cd_stlf_store_tag = CrypDomTweakTag{});
 
         /** Processes the writeback event. */
         void process();
@@ -449,6 +455,10 @@ class LSQUnit
 
         /** Waiting for CrypDom CalleeRestore Ureg0 (vmap) to become ready. */
         bool cdVmapWait = false;
+        /** Deferred CrypDom tweak-checked STLF metadata (when waiting on vmap). */
+        bool cdStlf = false;
+        bool cdStlfExact8B = false;
+        CrypDomTweakTag cdStlfStoreTag;
     };
 
   public:
@@ -464,25 +474,11 @@ class LSQUnit
     /** The LSQUnit thread id. */
     ThreadID lsqID;
 
-    /** Rename-managed vmap buffer keyed by Ureg0 renamed PhysReg flatIndex.
-     *  Each in-flight calleerestore macro-op owns a distinct renamed Ureg0
-     *  physical register, preventing multi-macro-op or squash collisions. */
-    struct CrypDomVmapEntry
-    {
-        InstSeqNum seqNum = 0;
-        uint64_t vmap = 0;
-        Cycles readyCycle = Cycles(0);
-    };
-
     /** Next issue cycle for pipelined CrypDom QARMAv2-64 decryption unit. */
     Cycles crypdomDecryptNextIssueCycle = Cycles(0);
-    std::unordered_map<RegIndex, CrypDomVmapEntry> crypdomVmapBuf;
 
     Cycles crypdomDecryptDelay(const DynInstPtr &inst);
-    Cycles crypdomScheduleQarma(const DynInstPtr &inst);
     bool crypdomVmapReady(const DynInstPtr &inst) const;
-    void crypdomScheduleLoadWriteback(const DynInstPtr &inst, PacketPtr pkt,
-                                      bool own_pkt, bool is_forward);
   public:
     /** The store queue. */
     StoreQueue storeQueue;
@@ -554,6 +550,12 @@ class LSQUnit
 
         /** Total number of loads forwaded from LSQ stores. */
         statistics::Scalar forwLoads;
+
+        /** Number of CrypDom encrypted loads bypassing QARMA via tweak-checked STLF. */
+        statistics::Scalar crypdomStlfHits;
+
+        /** Number of CrypDom STLF tweak mismatches faulting immediately. */
+        statistics::Scalar crypdomStlfFaults;
 
         /** Total number of squashed loads. */
         statistics::Scalar squashedLoads;
