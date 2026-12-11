@@ -1661,24 +1661,6 @@ LSQ::prepareCrypDomLoadResponse(LSQRequestPtr request)
         request->crypdomLoadPath = false;
         return;
     }
-    if (request->request && request->request->hasPaddr() &&
-        request->request->hasVaddr() && request->request->getSize() == 8 &&
-        !request->request->isUncacheable()) {
-        CrypDomTweakTag ltag;
-        if (si->isCrypDomRestoreReg()) {
-            si->getCrypDomLoadTweakTC(cd_tc, ltag);
-        } else {
-            ltag = request->cdTweak;
-        }
-        if (ltag.active && ltag.fid == 4 /* CRYPDOM_FID_CS */ &&
-            ltag.r == 1 &&
-            cd_tc->getIsaPtr()->crypdomCsCacheLookup(
-                request->request->getPaddr(),
-                request->request->getVaddr(), ltag)) {
-            request->crypdomLoadPath = false;
-            return;
-        }
-    }
     Cycles dec_lat = cd_tc->getIsaPtr()->crypdomDecLatency();
     if (dec_lat > Cycles(0)) {
         Cycles start_cycle =

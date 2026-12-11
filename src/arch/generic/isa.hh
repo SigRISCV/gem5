@@ -113,11 +113,7 @@ class BaseISA : public SimObject
     {
         return false;
     }
-    virtual bool crypdomCsCacheLookup(Addr paddr, Addr vaddr,
-                                      const CrypDomTweakTag &tag) const
-    {
-        return false;
-    }
+    virtual void crypdomVmapStackPop(Addr vaddr) {}
     virtual void crypdomFrameCacheOnStore(Addr paddr, unsigned size,
                                           Addr vaddr,
                                           const CrypDomTweakTag &tag,

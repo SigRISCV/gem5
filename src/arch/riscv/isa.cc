@@ -354,8 +354,10 @@ ISA::ISA(const Params &p) : BaseISA(p, "riscv"),
     _crypdomDecLatency(p.crypdom_dec_latency),
     _crypdomBypassCipher(p.crypdom_bypass_cipher),
     _crypdomTraceFaults(p.crypdom_trace_faults),
-    _crypdomFrameCache(p.crypdom_frame_cache),
-    _cdActive(false)
+    _crypdomVmapStackEntries(p.crypdom_vmap_stack_entries),
+    _cdActive(false),
+    _cdVmapStack(p.crypdom_vmap_stack_entries),
+    _cdVmapTos(0)
 {
     _regClasses.push_back(&intRegClass);
     _regClasses.push_back(&floatRegClass);
@@ -1106,31 +1108,20 @@ ISA::unserialize(CheckpointIn &cp)
 void
 ISA::crypdomFrameCacheFlush()
 {
-    for (auto &set : _cdVmapCache)
-        for (auto &e : set)
-            e.valid = false;
-    for (auto &set : _cdCsCache)
-        for (auto &e : set)
-            e.valid = false;
+    for (auto &e : _cdVmapStack)
+        e.valid = false;
+    _cdVmapTos = 0;
 }
 
 void
 ISA::crypdomFrameCacheInvalidate(Addr paddr, unsigned size)
 {
-    if (!_enableCrypDom || !_crypdomFrameCache || size == 0)
+    if (!_enableCrypDom || _cdVmapStack.empty() || size == 0)
         return;
-    Addr a0 = paddr & ~Addr(7);
-    Addr a1 = (paddr + size - 1) & ~Addr(7);
-    for (Addr a = a0; a <= a1; a += 8) {
-        unsigned vset = static_cast<unsigned>((a >> 3) & (CD_VMAP_SETS - 1));
-        for (auto &e : _cdVmapCache[vset]) {
-            if (e.valid && e.paddr == a)
-                e.valid = false;
-        }
-        unsigned cset = static_cast<unsigned>((a >> 3) & (CD_CS_SETS - 1));
-        for (auto &e : _cdCsCache[cset]) {
-            if (e.valid && e.paddr == a)
-                e.valid = false;
+    Addr end = paddr + size;
+    for (auto &e : _cdVmapStack) {
+        if (e.valid && e.paddr < end && (e.paddr + 8) > paddr) {
+            e.valid = false;
         }
     }
 }
@@ -1138,7 +1129,7 @@ ISA::crypdomFrameCacheInvalidate(Addr paddr, unsigned size)
 void
 ISA::crypdomFrameCacheSnoop(Addr paddr, Addr cache_block_mask)
 {
-    if (!_enableCrypDom || !_crypdomFrameCache)
+    if (!_enableCrypDom || _cdVmapStack.empty())
         return;
     Addr line = paddr & cache_block_mask;
     Addr line_size = (~cache_block_mask) + 1;
@@ -1153,18 +1144,20 @@ bool
 ISA::crypdomVmapCacheLookup(Addr paddr, Addr vaddr, const CrypDomTweakTag &tag,
                             uint64_t &ct_out) const
 {
-    if (!_enableCrypDom || !_crypdomFrameCache || !tag.active ||
+    const unsigned n = static_cast<unsigned>(_cdVmapStack.size());
+    if (!_enableCrypDom || n == 0 || !tag.active ||
         tag.fid != CRYPDOM_FID_CS || tag.r != 0 || (paddr & 7) != 0)
         return false;
     uint64_t cur_kl = (tag.priv == PRV_U)
         ? miscRegFile[MISCREG_SKEYL] : miscRegFile[MISCREG_MKEYL];
     uint64_t cur_kh = (tag.priv == PRV_U)
         ? miscRegFile[MISCREG_SKEYH] : miscRegFile[MISCREG_MKEYH];
-    unsigned vset = static_cast<unsigned>((paddr >> 3) & (CD_VMAP_SETS - 1));
-    for (const auto &e : _cdVmapCache[vset]) {
+    // Search LIFO from top-of-stack downward (hits slot 0 in normal call/ret).
+    for (unsigned d = 0; d < n; ++d) {
+        unsigned idx = (_cdVmapTos + n - d) % n;
+        const auto &e = _cdVmapStack[idx];
         if (e.valid && e.paddr == paddr && e.vaddr == vaddr &&
             e.tag == tag && e.kh == cur_kh && e.kl == cur_kl) {
-            e.lru = ++_cdFrameLruClock;
             ct_out = e.ct;
             return true;
         }
@@ -1172,26 +1165,23 @@ ISA::crypdomVmapCacheLookup(Addr paddr, Addr vaddr, const CrypDomTweakTag &tag,
     return false;
 }
 
-bool
-ISA::crypdomCsCacheLookup(Addr paddr, Addr vaddr,
-                          const CrypDomTweakTag &tag) const
+void
+ISA::crypdomVmapStackPop(Addr vaddr)
 {
-    if (!_enableCrypDom || !_crypdomFrameCache || !tag.active ||
-        tag.fid != CRYPDOM_FID_CS || tag.r != 1 || (paddr & 7) != 0)
-        return false;
-    uint64_t cur_kl = (tag.priv == PRV_U)
-        ? miscRegFile[MISCREG_SKEYL] : miscRegFile[MISCREG_MKEYL];
-    uint64_t cur_kh = (tag.priv == PRV_U)
-        ? miscRegFile[MISCREG_SKEYH] : miscRegFile[MISCREG_MKEYH];
-    unsigned cset = static_cast<unsigned>((paddr >> 3) & (CD_CS_SETS - 1));
-    for (const auto &e : _cdCsCache[cset]) {
-        if (e.valid && e.paddr == paddr && e.vaddr == vaddr &&
-            e.tag == tag && e.kh == cur_kh && e.kl == cur_kl) {
-            e.lru = ++_cdFrameLruClock;
-            return true;
+    const unsigned n = static_cast<unsigned>(_cdVmapStack.size());
+    if (!_enableCrypDom || n == 0)
+        return;
+    for (unsigned d = 0; d < n; ++d) {
+        unsigned idx = (_cdVmapTos + n - d) % n;
+        if (_cdVmapStack[idx].valid && _cdVmapStack[idx].vaddr == vaddr) {
+            // Pop matched frame and unwind any skipped dead frames (e.g. longjmp).
+            for (unsigned k = 0; k <= d; ++k) {
+                _cdVmapStack[(_cdVmapTos + n - k) % n].valid = false;
+            }
+            _cdVmapTos = (_cdVmapTos + n - d - 1) % n;
+            return;
         }
     }
-    return false;
 }
 
 void
@@ -1200,13 +1190,15 @@ ISA::crypdomFrameCacheOnStore(Addr paddr, unsigned size, Addr vaddr,
                               bool is_vmap_store, bool is_cd_store,
                               bool can_populate)
 {
-    if (!_enableCrypDom || !_crypdomFrameCache || size == 0)
+    const unsigned n = static_cast<unsigned>(_cdVmapStack.size());
+    if (!_enableCrypDom || n == 0 || size == 0)
         return;
-    // Always invalidate any overlapping Vmap/CS entries on every committed store.
+    // Always invalidate overlapping Vmap entries on every committed store.
     crypdomFrameCacheInvalidate(paddr, size);
 
-    if (!can_populate || !is_cd_store || size != 8 || (paddr & 7) != 0 ||
-        !tag.active || tag.fid != CRYPDOM_FID_CS)
+    if (!can_populate || !is_cd_store || !is_vmap_store || size != 8 ||
+        (paddr & 7) != 0 || !tag.active || tag.fid != CRYPDOM_FID_CS ||
+        tag.r != 0)
         return;
 
     uint64_t cur_kl = (tag.priv == PRV_U)
@@ -1214,46 +1206,16 @@ ISA::crypdomFrameCacheOnStore(Addr paddr, unsigned size, Addr vaddr,
     uint64_t cur_kh = (tag.priv == PRV_U)
         ? miscRegFile[MISCREG_SKEYH] : miscRegFile[MISCREG_MKEYH];
 
-    if (is_vmap_store && tag.r == 0) {
-        unsigned vset = static_cast<unsigned>((paddr >> 3) & (CD_VMAP_SETS - 1));
-        auto &set = _cdVmapCache[vset];
-        CdVmapEntry *victim = &set[0];
-        for (auto &e : set) {
-            if (!e.valid) {
-                victim = &e;
-                break;
-            }
-            if (e.lru < victim->lru)
-                victim = &e;
-        }
-        victim->valid = true;
-        victim->paddr = paddr;
-        victim->vaddr = vaddr;
-        victim->tag = tag;
-        victim->kh = cur_kh;
-        victim->kl = cur_kl;
-        victim->ct = ct;
-        victim->lru = ++_cdFrameLruClock;
-    } else if (!is_vmap_store && tag.r == 1) {
-        unsigned cset = static_cast<unsigned>((paddr >> 3) & (CD_CS_SETS - 1));
-        auto &set = _cdCsCache[cset];
-        CdCsEntry *victim = &set[0];
-        for (auto &e : set) {
-            if (!e.valid) {
-                victim = &e;
-                break;
-            }
-            if (e.lru < victim->lru)
-                victim = &e;
-        }
-        victim->valid = true;
-        victim->paddr = paddr;
-        victim->vaddr = vaddr;
-        victim->tag = tag;
-        victim->kh = cur_kh;
-        victim->kl = cur_kl;
-        victim->lru = ++_cdFrameLruClock;
-    }
+    // Circular LIFO push: oldest frame evicted automatically beyond depth N.
+    _cdVmapTos = (_cdVmapTos + 1) % n;
+    auto &slot = _cdVmapStack[_cdVmapTos];
+    slot.valid = true;
+    slot.paddr = paddr;
+    slot.vaddr = vaddr;
+    slot.tag = tag;
+    slot.kh = cur_kh;
+    slot.kl = cur_kl;
+    slot.ct = ct;
 }
 
 void

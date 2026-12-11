@@ -387,6 +387,11 @@ Execute::handleMemResponse(MinorDynInstPtr inst,
                 fault->name());
             fault->invoke(thread, inst->staticInst);
         } else {
+            if (is_load && inst->staticInst->isCrypDomVmapLoad() &&
+                packet->req && packet->req->hasVaddr()) {
+                thread->getIsaPtr()->crypdomVmapStackPop(
+                    packet->req->getVaddr());
+            }
             /* Stores need to be pushed into the store buffer to finish
              *  them off */
             if (response->needsToBeSentToStoreBuffer())

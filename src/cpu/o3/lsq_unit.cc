@@ -112,7 +112,7 @@ LSQUnit::WritebackEvent::process()
                     inst->fault = inst->staticInst->makeCrypDomStlfFault(
                         inst.get(), pkt->req->getVaddr());
                 } else {
-                    Cycles cd_delay = lsqPtr->crypdomDecryptDelay(inst, pkt);
+                    Cycles cd_delay = lsqPtr->crypdomDecryptDelay(inst);
                     if (cd_delay > Cycles(0)) {
                         WritebackEvent *next =
                             new WritebackEvent(inst, pkt, lsqPtr, false, true);
@@ -123,7 +123,7 @@ LSQUnit::WritebackEvent::process()
             }
             // Tweak-checked STLF hit (or U-mode mismatch fault): 0 QARMA decrypt latency
         } else {
-            Cycles cd_delay = lsqPtr->crypdomDecryptDelay(inst, pkt);
+            Cycles cd_delay = lsqPtr->crypdomDecryptDelay(inst);
             if (cd_delay > Cycles(0)) {
                 WritebackEvent *next =
                     new WritebackEvent(inst, pkt, lsqPtr, false, true);
@@ -168,21 +168,10 @@ LSQUnit::crypdomVmapReady(const DynInstPtr &inst) const
 }
 
 Cycles
-LSQUnit::crypdomDecryptDelay(const DynInstPtr &inst, PacketPtr pkt)
+LSQUnit::crypdomDecryptDelay(const DynInstPtr &inst)
 {
     if (!inst->staticInst->crypdomLoadNeedsDecrypt(inst.get()))
         return Cycles(0);
-    if (pkt && pkt->req && pkt->req->hasPaddr() && pkt->req->hasVaddr() &&
-        pkt->req->getSize() == 8 && !pkt->req->isUncacheable()) {
-        CrypDomTweakTag ltag;
-        inst->staticInst->getCrypDomLoadTweak(inst.get(), ltag);
-        if (ltag.active && ltag.fid == 4 /* CRYPDOM_FID_CS */ &&
-            ltag.r == 1 &&
-            cpu->tcBase(lsqID)->getIsaPtr()->crypdomCsCacheLookup(
-                pkt->req->getPaddr(), pkt->req->getVaddr(), ltag)) {
-            return Cycles(0);
-        }
-    }
     Cycles dec_lat =
         cpu->tcBase(lsqID)->getIsaPtr()->crypdomDecLatency();
     if (dec_lat == Cycles(0))
@@ -282,8 +271,7 @@ LSQUnit::completeDataAccess(PacketPtr pkt)
                         new WritebackEvent(inst, wb_pkt, this, true);
                     cpu->schedule(wb, cpu->clockEdge(Cycles(1)));
                 } else {
-                    Cycles cd_delay =
-                        crypdomDecryptDelay(inst, request->mainPacket());
+                    Cycles cd_delay = crypdomDecryptDelay(inst);
                     if (cd_delay > Cycles(0)) {
                         PacketPtr orig_pkt = request->mainPacket();
                         PacketPtr wb_pkt =
