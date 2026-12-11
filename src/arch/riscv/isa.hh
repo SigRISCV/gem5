@@ -45,6 +45,7 @@
 #include "arch/riscv/regs/misc.hh"
 #include "arch/riscv/types.hh"
 #include "base/types.hh"
+#include "cpu/static_inst.hh"
 
 namespace gem5
 {
@@ -133,7 +134,46 @@ class ISA : public BaseISA
     Cycles _crypdomDecLatency;
     bool _crypdomBypassCipher;
     bool _crypdomTraceFaults;
+    bool _crypdomFrameCache;
     bool _cdActive = false;
+
+    // On-chip CrypDom Frame Cache (~3.5 KB SRAM, paddr-coherent):
+    //  - Vmap Cache: 16 sets x 4 ways (64 entries), holds encrypted V-bitmap
+    //    (fid == CRYPDOM_FID_CS, r == 0) for 1-cycle hit without L1D latency.
+    //  - Callee-Save Slot Cache: 64 sets x 4 ways (256 entries), tracks clean
+    //    callee-save slots (fid == CRYPDOM_FID_CS, r == 1) to bypass QARMA
+    //    decrypt latency while still reading and verifying L1D ciphertext.
+    static constexpr unsigned CD_VMAP_SETS = 16;
+    static constexpr unsigned CD_VMAP_WAYS = 4;
+    static constexpr unsigned CD_CS_SETS = 64;
+    static constexpr unsigned CD_CS_WAYS = 4;
+
+    struct CdVmapEntry
+    {
+        bool valid = false;
+        Addr paddr = 0;
+        Addr vaddr = 0;
+        CrypDomTweakTag tag;
+        uint64_t kh = 0;
+        uint64_t kl = 0;
+        uint64_t ct = 0;
+        mutable uint64_t lru = 0;
+    };
+
+    struct CdCsEntry
+    {
+        bool valid = false;
+        Addr paddr = 0;
+        Addr vaddr = 0;
+        CrypDomTweakTag tag;
+        uint64_t kh = 0;
+        uint64_t kl = 0;
+        mutable uint64_t lru = 0;
+    };
+
+    std::array<std::array<CdVmapEntry, CD_VMAP_WAYS>, CD_VMAP_SETS> _cdVmapCache{};
+    std::array<std::array<CdCsEntry, CD_CS_WAYS>, CD_CS_SETS> _cdCsCache{};
+    mutable uint64_t _cdFrameLruClock = 0;
 
   public:
     using Params = RiscvISAParams;
@@ -258,6 +298,18 @@ class ISA : public BaseISA
     {
         return crypdomIsExitTarget(target_pc);
     }
+    bool crypdomVmapCacheLookup(Addr paddr, Addr vaddr,
+                                const CrypDomTweakTag &tag,
+                                uint64_t &ct_out) const override;
+    bool crypdomCsCacheLookup(Addr paddr, Addr vaddr,
+                              const CrypDomTweakTag &tag) const override;
+    void crypdomFrameCacheOnStore(Addr paddr, unsigned size, Addr vaddr,
+                                  const CrypDomTweakTag &tag, uint64_t ct,
+                                  bool is_vmap_store, bool is_cd_store,
+                                  bool can_populate) override;
+    void crypdomFrameCacheInvalidate(Addr paddr, unsigned size) override;
+    void crypdomFrameCacheSnoop(Addr paddr, Addr cache_block_mask) override;
+    void crypdomFrameCacheFlush() override;
 
     void syncCrypDomActiveState();
     uint64_t crypdomXoshiroNext();

@@ -477,7 +477,8 @@ class LSQUnit
     /** Next issue cycle for pipelined CrypDom QARMAv2-64 decryption unit. */
     Cycles crypdomDecryptNextIssueCycle = Cycles(0);
 
-    Cycles crypdomDecryptDelay(const DynInstPtr &inst);
+    Cycles crypdomDecryptDelay(const DynInstPtr &inst,
+                               PacketPtr pkt = nullptr);
     bool crypdomVmapReady(const DynInstPtr &inst) const;
   public:
     /** The store queue. */

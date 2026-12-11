@@ -354,6 +354,7 @@ ISA::ISA(const Params &p) : BaseISA(p, "riscv"),
     _crypdomDecLatency(p.crypdom_dec_latency),
     _crypdomBypassCipher(p.crypdom_bypass_cipher),
     _crypdomTraceFaults(p.crypdom_trace_faults),
+    _crypdomFrameCache(p.crypdom_frame_cache),
     _cdActive(false)
 {
     _regClasses.push_back(&intRegClass);
@@ -418,6 +419,7 @@ void ISA::clear()
 {
     std::fill(miscRegFile.begin(), miscRegFile.end(), 0);
     _cdActive = false;
+    crypdomFrameCacheFlush();
 
     miscRegFile[MISCREG_PRV] = PRV_M;
     miscRegFile[MISCREG_VENDORID] = 0;
@@ -886,6 +888,7 @@ ISA::setMiscReg(RegIndex idx, RegVal val)
                 // large ASID space."
 
                 setMiscRegNoEffect(idx, new_val);
+                crypdomFrameCacheFlush();
             }
             break;
 
@@ -900,6 +903,7 @@ ISA::setMiscReg(RegIndex idx, RegVal val)
                     new_val.mode = cur_val.mode;
 
                 setMiscRegNoEffect(idx, new_val);
+                crypdomFrameCacheFlush();
             }
             break;
 
@@ -1027,6 +1031,15 @@ ISA::setMiscReg(RegIndex idx, RegVal val)
                 syncCrypDomActiveState();
             }
             break;
+          case MISCREG_SKEYL:
+          case MISCREG_SKEYH:
+          case MISCREG_MKEYL:
+          case MISCREG_MKEYH:
+            {
+                setMiscRegNoEffect(idx, val);
+                crypdomFrameCacheFlush();
+            }
+            break;
           case MISCREG_CD_PC_SR:
             {
                 setMiscRegNoEffect(idx, val & CRYPDOM_SR_MASK);
@@ -1087,6 +1100,160 @@ ISA::unserialize(CheckpointIn &cp)
     DPRINTF(Checkpoint, "Unserializing Riscv Misc Registers\n");
     UNSERIALIZE_CONTAINER(miscRegFile);
     UNSERIALIZE_SCALAR(_cdActive);
+    crypdomFrameCacheFlush();
+}
+
+void
+ISA::crypdomFrameCacheFlush()
+{
+    for (auto &set : _cdVmapCache)
+        for (auto &e : set)
+            e.valid = false;
+    for (auto &set : _cdCsCache)
+        for (auto &e : set)
+            e.valid = false;
+}
+
+void
+ISA::crypdomFrameCacheInvalidate(Addr paddr, unsigned size)
+{
+    if (!_enableCrypDom || !_crypdomFrameCache || size == 0)
+        return;
+    Addr a0 = paddr & ~Addr(7);
+    Addr a1 = (paddr + size - 1) & ~Addr(7);
+    for (Addr a = a0; a <= a1; a += 8) {
+        unsigned vset = static_cast<unsigned>((a >> 3) & (CD_VMAP_SETS - 1));
+        for (auto &e : _cdVmapCache[vset]) {
+            if (e.valid && e.paddr == a)
+                e.valid = false;
+        }
+        unsigned cset = static_cast<unsigned>((a >> 3) & (CD_CS_SETS - 1));
+        for (auto &e : _cdCsCache[cset]) {
+            if (e.valid && e.paddr == a)
+                e.valid = false;
+        }
+    }
+}
+
+void
+ISA::crypdomFrameCacheSnoop(Addr paddr, Addr cache_block_mask)
+{
+    if (!_enableCrypDom || !_crypdomFrameCache)
+        return;
+    Addr line = paddr & cache_block_mask;
+    Addr line_size = (~cache_block_mask) + 1;
+    if (line_size == 0 || line_size > 4096) {
+        crypdomFrameCacheFlush();
+        return;
+    }
+    crypdomFrameCacheInvalidate(line, static_cast<unsigned>(line_size));
+}
+
+bool
+ISA::crypdomVmapCacheLookup(Addr paddr, Addr vaddr, const CrypDomTweakTag &tag,
+                            uint64_t &ct_out) const
+{
+    if (!_enableCrypDom || !_crypdomFrameCache || !tag.active ||
+        tag.fid != CRYPDOM_FID_CS || tag.r != 0 || (paddr & 7) != 0)
+        return false;
+    uint64_t cur_kl = (tag.priv == PRV_U)
+        ? miscRegFile[MISCREG_SKEYL] : miscRegFile[MISCREG_MKEYL];
+    uint64_t cur_kh = (tag.priv == PRV_U)
+        ? miscRegFile[MISCREG_SKEYH] : miscRegFile[MISCREG_MKEYH];
+    unsigned vset = static_cast<unsigned>((paddr >> 3) & (CD_VMAP_SETS - 1));
+    for (const auto &e : _cdVmapCache[vset]) {
+        if (e.valid && e.paddr == paddr && e.vaddr == vaddr &&
+            e.tag == tag && e.kh == cur_kh && e.kl == cur_kl) {
+            e.lru = ++_cdFrameLruClock;
+            ct_out = e.ct;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool
+ISA::crypdomCsCacheLookup(Addr paddr, Addr vaddr,
+                          const CrypDomTweakTag &tag) const
+{
+    if (!_enableCrypDom || !_crypdomFrameCache || !tag.active ||
+        tag.fid != CRYPDOM_FID_CS || tag.r != 1 || (paddr & 7) != 0)
+        return false;
+    uint64_t cur_kl = (tag.priv == PRV_U)
+        ? miscRegFile[MISCREG_SKEYL] : miscRegFile[MISCREG_MKEYL];
+    uint64_t cur_kh = (tag.priv == PRV_U)
+        ? miscRegFile[MISCREG_SKEYH] : miscRegFile[MISCREG_MKEYH];
+    unsigned cset = static_cast<unsigned>((paddr >> 3) & (CD_CS_SETS - 1));
+    for (const auto &e : _cdCsCache[cset]) {
+        if (e.valid && e.paddr == paddr && e.vaddr == vaddr &&
+            e.tag == tag && e.kh == cur_kh && e.kl == cur_kl) {
+            e.lru = ++_cdFrameLruClock;
+            return true;
+        }
+    }
+    return false;
+}
+
+void
+ISA::crypdomFrameCacheOnStore(Addr paddr, unsigned size, Addr vaddr,
+                              const CrypDomTweakTag &tag, uint64_t ct,
+                              bool is_vmap_store, bool is_cd_store,
+                              bool can_populate)
+{
+    if (!_enableCrypDom || !_crypdomFrameCache || size == 0)
+        return;
+    // Always invalidate any overlapping Vmap/CS entries on every committed store.
+    crypdomFrameCacheInvalidate(paddr, size);
+
+    if (!can_populate || !is_cd_store || size != 8 || (paddr & 7) != 0 ||
+        !tag.active || tag.fid != CRYPDOM_FID_CS)
+        return;
+
+    uint64_t cur_kl = (tag.priv == PRV_U)
+        ? miscRegFile[MISCREG_SKEYL] : miscRegFile[MISCREG_MKEYL];
+    uint64_t cur_kh = (tag.priv == PRV_U)
+        ? miscRegFile[MISCREG_SKEYH] : miscRegFile[MISCREG_MKEYH];
+
+    if (is_vmap_store && tag.r == 0) {
+        unsigned vset = static_cast<unsigned>((paddr >> 3) & (CD_VMAP_SETS - 1));
+        auto &set = _cdVmapCache[vset];
+        CdVmapEntry *victim = &set[0];
+        for (auto &e : set) {
+            if (!e.valid) {
+                victim = &e;
+                break;
+            }
+            if (e.lru < victim->lru)
+                victim = &e;
+        }
+        victim->valid = true;
+        victim->paddr = paddr;
+        victim->vaddr = vaddr;
+        victim->tag = tag;
+        victim->kh = cur_kh;
+        victim->kl = cur_kl;
+        victim->ct = ct;
+        victim->lru = ++_cdFrameLruClock;
+    } else if (!is_vmap_store && tag.r == 1) {
+        unsigned cset = static_cast<unsigned>((paddr >> 3) & (CD_CS_SETS - 1));
+        auto &set = _cdCsCache[cset];
+        CdCsEntry *victim = &set[0];
+        for (auto &e : set) {
+            if (!e.valid) {
+                victim = &e;
+                break;
+            }
+            if (e.lru < victim->lru)
+                victim = &e;
+        }
+        victim->valid = true;
+        victim->paddr = paddr;
+        victim->vaddr = vaddr;
+        victim->tag = tag;
+        victim->kh = cur_kh;
+        victim->kl = cur_kl;
+        victim->lru = ++_cdFrameLruClock;
+    }
 }
 
 void

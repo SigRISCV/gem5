@@ -147,6 +147,9 @@ class RiscvISA(BaseISA):
     crypdom_trace_faults = Param.Bool(
         False, "Log CrypDom architectural faults to stderr"
     )
+    crypdom_frame_cache = Param.Bool(
+        True, "Enable 64-entry Vmap + 256-entry Callee-Save on-chip SRAM frame cache"
+    )
 
     wfi_resume_on_pending = Param.Bool(
         False,

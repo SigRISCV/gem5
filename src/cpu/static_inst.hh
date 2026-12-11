@@ -259,8 +259,10 @@ class StaticInst : public RefCounted, public StaticInstFlags
     static StaticInstPtr nullStaticInstPtr;
 
     virtual bool isCrypDomLoad() const { return false; }
+    virtual bool isCrypDomVmapLoad() const { return false; }
     virtual bool isCrypDomRestoreReg() const { return false; }
     virtual bool isCrypDomStore() const { return false; }
+    virtual bool isCrypDomVmapStore() const { return false; }
     virtual bool isCrypDomSwitchs() const { return false; }
     virtual bool crypdomLoadNeedsDecrypt(ExecContext *xc) const
     {

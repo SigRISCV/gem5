@@ -283,6 +283,7 @@ class CdVmapStoreMicro : public RiscvMicroInst
     }
 
     bool isCrypDomStore() const override { return true; }
+    bool isCrypDomVmapStore() const override { return true; }
     bool crypdomStoreNeedsEncryptTC(ThreadContext *tc) const override
     {
         return false;
@@ -404,6 +405,7 @@ class CdVmapLoadMicro : public RiscvMicroInst
     }
 
     bool isCrypDomLoad() const override { return true; }
+    bool isCrypDomVmapLoad() const override { return true; }
     bool crypdomLoadNeedsDecrypt(ExecContext *xc) const override
     {
         return false;
