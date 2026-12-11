@@ -91,7 +91,15 @@ LSQUnit::WritebackEvent::process()
             inst->staticInst->getCrypDomLoadTweak(inst.get(), ltag);
             bool mismatch = false;
             if (ltag.active) {
-                mismatch = !(cdStlfExact8B && cdStlfStoreTag == ltag);
+                bool cd_canon_null = false;
+                if (cdStlfExact8B && ltag.r == 1 && !cdStlfStoreTag.active &&
+                    pkt && pkt->getSize() == 8) {
+                    uint64_t v = 0;
+                    std::memcpy(&v, pkt->getConstPtr<uint8_t>(), 8);
+                    cd_canon_null = (v == 0ULL);
+                }
+                mismatch = !(cdStlfExact8B &&
+                             (cdStlfStoreTag == ltag || cd_canon_null));
                 if (!mismatch)
                     ++lsqPtr->stats.crypdomStlfHits;
             } else if (inst->staticInst->isCrypDomRestoreReg() &&
@@ -1663,8 +1671,17 @@ LSQUnit::read(LSQRequest *request, ssize_t load_idx)
                             load_inst.get(), ltag);
                         bool mismatch = false;
                         if (ltag.active) {
+                            bool cd_canon_null = false;
+                            if (cd_exact_8b && ltag.r == 1 &&
+                                !store_it->cdTweak().active) {
+                                uint64_t v = 0;
+                                std::memcpy(&v, load_inst->memData, 8);
+                                cd_canon_null = (v == 0ULL);
+                            }
                             mismatch =
-                                !(cd_exact_8b && store_it->cdTweak() == ltag);
+                                !(cd_exact_8b &&
+                                  (store_it->cdTweak() == ltag ||
+                                   cd_canon_null));
                             if (!mismatch)
                                 ++stats.crypdomStlfHits;
                         } else if (load_inst->staticInst->isCrypDomRestoreReg() &&
