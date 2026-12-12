@@ -1546,17 +1546,9 @@ LSQ::prepareCrypDomLoadResponse(LSQRequestPtr request)
             ltag = request->cdTweak;
         }
         if (ltag.active) {
-            bool cd_canon_null = false;
-            if (request->crypdomStlfExact8B && ltag.r == 1 &&
-                !request->crypdomStlfStoreTag.active && request->packet &&
-                request->packet->getSize() == 8) {
-                uint64_t v = 0;
-                std::memcpy(&v, request->packet->getConstPtr<uint8_t>(), 8);
-                cd_canon_null = (v == 0ULL);
-            }
             if (request->crypdomStlfExact8B &&
-                (request->crypdomStlfStoreTag == ltag || cd_canon_null)) {
-                /* Tweak-checked STLF hit (or canonical NULL 0->0): 0 QARMA latency */
+                request->crypdomStlfStoreTag == ltag) {
+                /* Tweak-checked STLF hit: 0 QARMA decrypt latency */
                 request->crypdomLoadPath = false;
                 return;
             }
