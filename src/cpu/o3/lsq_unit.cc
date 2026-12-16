@@ -364,6 +364,8 @@ LSQUnit::LSQUnitStats::LSQUnitStats(statistics::Group *parent)
                "Number of CrypDom loads bypassing QARMA via tweak-checked STLF"),
       ADD_STAT(crypdomStlfFaults, statistics::units::Count::get(),
                "Number of CrypDom STLF tweak mismatch faults"),
+      ADD_STAT(crypdomEncStalls, statistics::units::Cycle::get(),
+               "Cycles SQ writeback head stalled waiting for CrypDom encryption"),
       ADD_STAT(squashedLoads, statistics::units::Count::get(),
                "Number of loads squashed"),
       ADD_STAT(ignoredResponses, statistics::units::Count::get(),
@@ -936,6 +938,12 @@ LSQUnit::writebackStores()
         if (isStoreBlocked) {
             DPRINTF(LSQUnit, "Unable to write back any more stores, cache"
                     " is blocked!\n");
+            break;
+        }
+
+        if (storeWBIt->cdEncReadyCycle() > cpu->curCycle()) {
+            ++stats.crypdomEncStalls;
+            cpu->activityThisCycle();
             break;
         }
 
@@ -1814,6 +1822,18 @@ LSQUnit::write(LSQRequest *request, uint8_t *data, ssize_t store_idx)
         store_inst->staticInst->getCrypDomStoreTweak(store_inst.get(), stag);
     }
     storeQueue[store_idx].cdTweak() = stag;
+    Cycles enc_ready = Cycles(0);
+    if (stag.active) {
+        Cycles enc_lat =
+            cpu->tcBase(lsqID)->getIsaPtr()->crypdomEncLatency();
+        if (enc_lat > Cycles(0)) {
+            Cycles now = cpu->curCycle();
+            Cycles start_cycle = std::max(now, crypdomEncryptNextIssueCycle);
+            enc_ready = start_cycle + enc_lat;
+            crypdomEncryptNextIssueCycle = start_cycle + Cycles(1);
+        }
+    }
+    storeQueue[store_idx].cdEncReadyCycle() = enc_ready;
 
     // This function only writes the data to the store queue, so no fault
     // can happen here.

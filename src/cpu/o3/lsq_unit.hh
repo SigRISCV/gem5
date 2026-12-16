@@ -164,6 +164,8 @@ class LSQUnit
         bool _isAllZeros = false;
         /** CrypDom tweak metadata for tweak-checked STLF. */
         CrypDomTweakTag _cdTweak;
+        /** Cycle when pipelined CrypDom store encryption completes. */
+        Cycles _cdEncReadyCycle = Cycles(0);
 
       public:
         static constexpr size_t DataSize = sizeof(_data);
@@ -181,6 +183,7 @@ class LSQUnit
             LSQEntry::clear();
             _canWB = _completed = _committed = _isAllZeros = false;
             _cdTweak = CrypDomTweakTag{};
+            _cdEncReadyCycle = Cycles(0);
         }
 
         /** Member accessors. */
@@ -197,6 +200,8 @@ class LSQUnit
         const char* data() const { return _data; }
         CrypDomTweakTag& cdTweak() { return _cdTweak; }
         const CrypDomTweakTag& cdTweak() const { return _cdTweak; }
+        Cycles& cdEncReadyCycle() { return _cdEncReadyCycle; }
+        Cycles cdEncReadyCycle() const { return _cdEncReadyCycle; }
         /** @} */
     };
     using LQEntry = LSQEntry;
@@ -476,6 +481,8 @@ class LSQUnit
 
     /** Next issue cycle for pipelined CrypDom QARMAv2-64 decryption unit. */
     Cycles crypdomDecryptNextIssueCycle = Cycles(0);
+    /** Next issue cycle for pipelined CrypDom QARMAv2-64 encryption unit. */
+    Cycles crypdomEncryptNextIssueCycle = Cycles(0);
 
     Cycles crypdomDecryptDelay(const DynInstPtr &inst);
     bool crypdomVmapReady(const DynInstPtr &inst) const;
@@ -556,6 +563,8 @@ class LSQUnit
 
         /** Number of CrypDom STLF tweak mismatches faulting immediately. */
         statistics::Scalar crypdomStlfFaults;
+        /** Cycles SQ head writeback stalled waiting for CrypDom encryption. */
+        statistics::Scalar crypdomEncStalls;
 
         /** Total number of squashed loads. */
         statistics::Scalar squashedLoads;
